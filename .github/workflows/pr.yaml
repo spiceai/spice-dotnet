@@ -30,7 +30,7 @@ jobs:
             9.0.x
             10.0.x
       - name: Restore dependencies
-        run: dotnet restore
+        run: dotnet restore --locked-mode
       - name: Build
         run: dotnet build --no-restore --configuration Release
       - name: Test
@@ -72,7 +72,7 @@ jobs:
             9.0.x
             10.0.x
       - name: Restore dependencies
-        run: dotnet restore
+        run: dotnet restore --locked-mode
       - name: Build
         run: dotnet build --no-restore --configuration Release
       - name: Test
