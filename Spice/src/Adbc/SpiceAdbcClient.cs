@@ -178,7 +178,7 @@ internal sealed class SpiceAdbcClient : IDisposable
     /// Initializes the ADBC connection if not already initialized.
     /// This is thread-safe and called lazily on first parameterized query.
     /// </summary>
-    private void InitializeIfNeeded()
+    internal void InitializeIfNeeded()
     {
         if (_database != null && _connection != null)
         {
@@ -197,6 +197,12 @@ internal sealed class SpiceAdbcClient : IDisposable
             // Load the ADBC FlightSQL driver from the application base directory
             var driverPath = ResolveNativeDriverPath();
             var driver = AdbcDriverLoader.LoadDriver(driverPath, "AdbcDriverFlightsqlInit");
+
+            // Loading the Go-based driver adds SA_ONSTACK to the .NET runtime's thread
+            // activation signal handler, which then overflows its alternate signal stack and
+            // crashes the process during a later GC. Put the handler back the way it was.
+            GoSignalStackFix.Apply();
+
             _database = driver.Open(databaseParams);
             _connection = _database.Connect(new Dictionary<string, string>());
         }
