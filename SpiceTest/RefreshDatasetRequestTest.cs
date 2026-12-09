@@ -214,10 +214,19 @@ public class RefreshDatasetRequestTest
             Assert.ThrowsAsync<ArgumentException>(async () => await client.RefreshDatasetAsync(datasetName));
         }
 
-        var first = await Task.WhenAny(received, Task.Delay(TimeSpan.FromMilliseconds(250))).ConfigureAwait(false);
-        if (first == received && received.Status == TaskStatus.RanToCompletion)
+        string? sentUrl = null;
+        try
         {
-            Assert.Fail($"RefreshDatasetAsync(\"{datasetName}\") sent POST {received.Result}, want no request");
+            sentUrl = await received.WaitAsync(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // No request reached the listener: the name was rejected before sending.
+        }
+
+        if (sentUrl is not null)
+        {
+            Assert.Fail($"RefreshDatasetAsync(\"{datasetName}\") sent POST {sentUrl}, want no request");
         }
 
         listener.Stop();
