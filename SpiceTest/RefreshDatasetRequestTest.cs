@@ -36,7 +36,9 @@ namespace SpiceTest;
 /// </summary>
 public class RefreshDatasetRequestTest
 {
-    private sealed record CapturedRequest(string HttpMethod, string Path, string? ContentType, string Body);
+    private const string LoneSurrogateMarker = "<orders_ + lone high surrogate>";
+
+    private sealed record CapturedRequest(string HttpMethod, string Path, string? ContentType, string Body, string? RawUrl);
 
     /// <summary>
     /// Runs <paramref name="action"/> against a loopback listener and returns the single
@@ -59,7 +61,8 @@ public class RefreshDatasetRequestTest
                 context.Request.HttpMethod,
                 context.Request.Url!.AbsolutePath,
                 context.Request.ContentType,
-                body);
+                body,
+                context.Request.RawUrl);
 
             context.Response.StatusCode = (int)HttpStatusCode.Created;
             context.Response.Close();
@@ -153,5 +156,70 @@ public class RefreshDatasetRequestTest
 
         Assert.ThrowsAsync<ArgumentException>(
             async () => await client.RefreshDatasetAsync("  ", new RefreshOptions()));
+    }
+
+    [TestCase("taxi_trips", "/v1/datasets/taxi_trips/acceleration/refresh")]
+    [TestCase("orders?x", "/v1/datasets/orders%3Fx/acceleration/refresh")]
+    [TestCase("orders#x", "/v1/datasets/orders%23x/acceleration/refresh")]
+    [TestCase("my orders", "/v1/datasets/my%20orders/acceleration/refresh")]
+    [TestCase("spice.public.orders", "/v1/datasets/spice.public.orders/acceleration/refresh")]
+    [TestCase("donn\u00e9es", "/v1/datasets/donn%C3%A9es/acceleration/refresh")]
+    [TestCase("a..b", "/v1/datasets/a..b/acceleration/refresh")]
+    public async Task Test_Refresh_SendsTheNameAsOnePathSegment(string datasetName, string expectedRawUrl)
+    {
+        // '?', '#', spaces and non-ASCII text in a name are escaped, never read as URL syntax.
+        var request = await CaptureAsync(client => client.RefreshDatasetAsync(datasetName));
+
+        Assert.That(request.RawUrl, Is.EqualTo(expectedRawUrl));
+    }
+
+    [TestCase(".")]
+    [TestCase("..")]
+    [TestCase(LoneSurrogateMarker)]
+    [TestCase("orders/acceleration/refresh#")]
+    [TestCase("../datasets/orders/acceleration/refresh?")]
+    [TestCase("orders/cdc")]
+    [TestCase("orders\\cdc")]
+    [TestCase("orders%2Fcdc")]
+    public async Task Test_Refresh_RejectsNamesThatWouldChangeTheRoute(string datasetName)
+    {
+        // A lone surrogate cannot be stored in an attribute argument (metadata is UTF-8),
+        // so that case is passed as a marker and built here.
+        if (datasetName == LoneSurrogateMarker)
+        {
+            datasetName = "orders_" + (char)0xD800;
+        }
+
+        // Before, "orders/acceleration/refresh#" was formatted into the URL, the
+        // fragment dropped, and the POST refreshed orders and returned normally.
+        var port = GetFreePort();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        // Answer any request at once, so a name that does reach the listener fails
+        // the assertion below rather than leaving the client waiting for a response.
+        var received = listener.GetContextAsync().ContinueWith(task =>
+        {
+            var context = task.Result;
+            var url = context.Request.RawUrl;
+            context.Response.StatusCode = (int)HttpStatusCode.Created;
+            context.Response.Close();
+            return url;
+        }, TaskScheduler.Default);
+
+        using (var client = new SpiceClientBuilder()
+                   .WithHttpAddress($"http://127.0.0.1:{port}")
+                   .Build())
+        {
+            Assert.ThrowsAsync<ArgumentException>(async () => await client.RefreshDatasetAsync(datasetName));
+        }
+
+        var first = await Task.WhenAny(received, Task.Delay(TimeSpan.FromMilliseconds(250))).ConfigureAwait(false);
+        if (first == received && received.Status == TaskStatus.RanToCompletion)
+        {
+            Assert.Fail($"RefreshDatasetAsync(\"{datasetName}\") sent POST {received.Result}, want no request");
+        }
+
+        listener.Stop();
     }
 }

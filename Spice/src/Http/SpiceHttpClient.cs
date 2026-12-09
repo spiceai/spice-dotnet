@@ -146,7 +146,11 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <param name="datasetName">The name of the dataset to refresh</param>
     /// <param name="options">Overrides for this refresh, or null to use the dataset configuration</param>
     /// <returns>A task representing the asynchronous operation</returns>
-    /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
+    /// <remarks>
+    /// The name is sent as one escaped path segment, so it always names the dataset it spells.
+    /// </remarks>
+    /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty, is "." or "..",
+    /// contains '/', '\' or '%', or is not valid UTF-16 (a name that could reach another route)</exception>
     /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
     public async Task RefreshDatasetAsync(string datasetName, RefreshOptions? options)
     {
@@ -158,11 +162,50 @@ internal class SpiceHttpClient : ISpiceHttpClient
         ThrowHelper.ThrowIfNullOrWhiteSpace(datasetName, nameof(datasetName));
 #endif
 
-        var url = $"{_httpAddress}/v1/datasets/{datasetName}/acceleration/refresh";
+        var url = $"{_httpAddress}/v1/datasets/{DatasetPathSegment(datasetName)}/acceleration/refresh";
         using var content = new StringContent(options?.ToJson() ?? "{}", Encoding.UTF8, "application/json");
         var response = await _httpClient.PostAsync(url, content).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
     }
+
+    /// <summary>
+    /// Escapes a dataset name as a single URL path segment.
+    /// </summary>
+    /// <remarks>
+    /// The name is caller input that reaches the runtime inside the request path. Formatted in
+    /// as-is, '/', '?' and '#' change the route and ".." is resolved away, so
+    /// "orders/acceleration/refresh#" refreshed orders and returned normally. '/' and '\' are
+    /// rejected rather than escaped because a proxy that decodes the path before routing turns
+    /// %2F back into a separator, and '%' is rejected so a second decode cannot produce one.
+    /// Matches spice-java's refreshDataset.
+    /// </remarks>
+    internal static string DatasetPathSegment(string datasetName)
+    {
+        if (datasetName == "." || datasetName == ".." || datasetName.IndexOfAny(DatasetNameSeparators) >= 0)
+        {
+            throw new ArgumentException(
+                $"Dataset name \"{datasetName}\" cannot be sent in a request path: it is \".\" or \"..\", or contains '/', '\\' or '%'.",
+                nameof(datasetName));
+        }
+
+        for (var i = 0; i < datasetName.Length; i++)
+        {
+            if (char.IsHighSurrogate(datasetName[i]) && i + 1 < datasetName.Length && char.IsLowSurrogate(datasetName[i + 1]))
+            {
+                i++;
+            }
+            else if (char.IsSurrogate(datasetName[i]))
+            {
+                throw new ArgumentException(
+                    $"Dataset name contains an unpaired surrogate at index {i}; it is not valid UTF-16.",
+                    nameof(datasetName));
+            }
+        }
+
+        return Uri.EscapeDataString(datasetName);
+    }
+
+    private static readonly char[] DatasetNameSeparators = { '/', '\\', '%' };
 
     /// <summary>
     /// Checks whether the Spice runtime is healthy by calling the <c>/health</c> endpoint.
