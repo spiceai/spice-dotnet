@@ -66,6 +66,14 @@ public class ParameterizedQueryIntegrationTest
         }
         else
         {
+            // Spice Cloud load-balances each Flight call across runtime replicas, and a
+            // prepared statement handle is only valid on the replica that issued it.
+            // Set SPICE_CLOUD_PREPARED_STATEMENTS=true to run these tests against Spice Cloud.
+            if (Environment.GetEnvironmentVariable("SPICE_CLOUD_PREPARED_STATEMENTS") != "true")
+            {
+                Assert.Ignore("Skipping test: Spice Cloud does not yet route all calls of a prepared statement to one runtime replica.");
+                return;
+            }
             if (ApiKey == null)
             {
                 Assert.Ignore("Skipping test: SCP_SPICEAI_TPCH_API_KEY environment variable not set.");
