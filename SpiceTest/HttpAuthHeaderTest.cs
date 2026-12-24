@@ -37,13 +37,13 @@ namespace SpiceTest;
 /// </summary>
 public class HttpAuthHeaderTest
 {
-    private const string CloudHttpAddress = "https://us-east-1-dev-aws-data.spiceai.io";
+    // The default Spice Cloud HTTP address (SpiceDefaultConfigCloud.HttpAddress).
+    private const string CloudHttpAddress = "https://data.spiceai.io";
     private static readonly string[] SearchDatasets = { "customer" };
     private static readonly string[] ExpectedPaths =
         { "/v1/ready", "/v1/status", "/v1/datasets/orders/acceleration/refresh", "/v1/search" };
 
     [TestCase("app|secret", CloudHttpAddress)]
-    [TestCase("app|secret", "https://data.spiceai.io")]
     [TestCase("app|secret", "http://localhost:8090")]
     [TestCase("plain-key", CloudHttpAddress)]
     [TestCase("plain-key", "http://localhost:8090")]
