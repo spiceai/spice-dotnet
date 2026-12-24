@@ -97,6 +97,8 @@ var data = await client.SqlWithParamsAsync(
 // - Null: Param.Null
 ```
 
+`Param.Timestamp(DateTime | DateTimeOffset, unit)` binds the instant as a count of `unit` since the Unix epoch, flooring any finer remainder. A nanosecond timestamp only covers 1677-09-21 to 2262-04-11 UTC, so an instant outside that range throws `ArgumentOutOfRangeException` instead of binding a wrapped value; use `TimeUnit.Microsecond` for it. `Param.Timestamp(long, unit)` binds the number exactly as given.
+
 ##### Mixed Parameters
 
 You can mix inferred and explicit types in the same query:
@@ -259,6 +261,9 @@ using var tlsClient = new SpiceClientBuilder()
 
 `WithFlightAddress` accepts `grpc://`, `grpc+tcp://`, `grpc+tls://`, `http://`, and `https://` addresses.
 `grpc+tls://` and `https://` connect over TLS. Any other scheme throws an `ArgumentException`.
+
+The Flight client accepts messages of up to 100 MiB, the same limit the runtime applies to messages it receives.
+The runtime sends each record batch as one message, so a batch of wide rows (nested columns, long strings) can be larger than gRPC's default of 4 MiB.
 
 For a runtime whose certificate is signed by a private CA, or one that requires client certificates (mTLS), pass
 the PEM files. On .NET 8 and later they apply to every call: `SqlAsync`, `SqlWithParamsAsync`, and the HTTP methods.

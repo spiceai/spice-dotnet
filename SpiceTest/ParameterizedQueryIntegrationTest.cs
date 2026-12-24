@@ -66,6 +66,14 @@ public class ParameterizedQueryIntegrationTest
         }
         else
         {
+            // Spice Cloud load-balances each Flight call across runtime replicas, and a
+            // prepared statement handle is only valid on the replica that issued it.
+            // Set SPICE_CLOUD_PREPARED_STATEMENTS=true to run these tests against Spice Cloud.
+            if (Environment.GetEnvironmentVariable("SPICE_CLOUD_PREPARED_STATEMENTS") != "true")
+            {
+                Assert.Ignore("Skipping test: Spice Cloud does not yet route all calls of a prepared statement to one runtime replica.");
+                return;
+            }
             // CI passes an empty string when the secret is not available, so treat blank like unset.
             if (string.IsNullOrWhiteSpace(ApiKey))
             {
@@ -756,6 +764,33 @@ public class ParameterizedQueryIntegrationTest
             // Just consume the stream
         }
         Assert.Pass("Query with quotes in parameter executed successfully");
+    }
+
+    [TestCase(1L)]
+    [TestCase(-1L)]
+    public async Task Test_QueryWithParams_RawNanosecondTimestamp_RoundTripsExactly(long nanos)
+    {
+        using var result = await QueryWithParamsOrSkip(
+            "SELECT $1 AS ts",
+            Param.Timestamp(nanos, TimeUnit.Nanosecond));
+
+        Assert.That(result, Is.Not.Null);
+        var batches = new List<RecordBatch>();
+        while (await result!.ReadNextRecordBatchAsync() is { } batch)
+        {
+            batches.Add(batch);
+        }
+
+        Assert.That(batches.Sum(b => b.Length), Is.EqualTo(1));
+        var ts = (TimestampArray)batches.First(b => b.Length > 0).Column("ts");
+        var type = (TimestampType)ts.Data.DataType;
+        Assert.Multiple(() =>
+        {
+            Assert.That(ts.IsNull(0), Is.False);
+            Assert.That(ts.GetValue(0), Is.EqualTo(nanos));
+            Assert.That(type.Unit, Is.EqualTo(TimeUnit.Nanosecond));
+            Assert.That(type.Timezone, Is.Null);
+        });
     }
 
     // ============ Helper Methods ============
