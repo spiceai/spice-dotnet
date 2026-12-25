@@ -53,6 +53,12 @@ public class GoSignalStackFixTest
         {
             // Nothing listens on the port. The driver is loaded either way, which is all this needs.
         }
+        catch (FileNotFoundException) when (RuntimeInformation.OSArchitecture == Architecture.Arm64)
+        {
+            // The package ships no linux-arm64 driver, so there is nothing to load and nothing
+            // to fix. A missing driver on any other architecture still fails the test.
+            Assert.Ignore("The package ships no native ADBC FlightSQL driver for linux-arm64.");
+        }
 
         var flags = GoSignalStackFix.GetActivationSignalFlags();
 
