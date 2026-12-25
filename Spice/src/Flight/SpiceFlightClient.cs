@@ -23,9 +23,13 @@ SOFTWARE.
 using System.Net.Http.Headers;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Apache.Arrow;
 using Apache.Arrow.Flight;
 using Apache.Arrow.Flight.Client;
+using Apache.Arrow.Ipc;
+using Google.Protobuf;
 using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Grpc.Net.Client;
 using Polly.Retry;
 using Spice.Auth;
@@ -49,12 +53,36 @@ internal class SpiceFlightClient : IDisposable
     /// </summary>
     internal const int MaxReceiveMessageSize = 100 * 1024 * 1024;
 
+    /// <summary>
+    /// How long the SDK waits for the runtime to close a prepared statement. Closing is a courtesy
+    /// to the runtime, so a runtime that does not answer must not hold a call open for ever.
+    /// </summary>
+    internal static readonly TimeSpan CloseStatementTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// How long <see cref="Dispose()"/> waits for closes of prepared statements that are still on
+    /// their way. A close takes one round trip; a runtime that does not answer must not hold a
+    /// dispose for long.
+    /// </summary>
+    internal TimeSpan CloseDrainTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    private readonly HashSet<Task> _pendingCloses = new();
+
+    /// <summary>
+    /// How long a sign-in that carried no token in its headers may take to end. Without a bound,
+    /// a runtime that never ends it would hold <c>Build()</c> forever.
+    /// </summary>
+    internal static TimeSpan SignInCompletionTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
     private static GrpcChannelOptions GetGrpcChannelOptions(string? appId, string? apiKey, string? userAgent, bool useTls, string? tlsClientCertFile = null, string? tlsClientKeyFile = null, string? tlsRootCertFile = null, bool bearerAuth = false)
     {
         var options = new GrpcChannelOptions { MaxReceiveMessageSize = MaxReceiveMessageSize };
+        var sdkUserAgent = UserAgentHelper.BuildUserAgent(userAgent);
 
         if (apiKey == null || (appId == null && !bearerAuth))
         {
+            HttpMessageHandler? transport = null;
+
             // For non-authenticated connections, set credentials based on TLS preference
             if (!useTls)
             {
@@ -80,17 +108,32 @@ internal class SpiceFlightClient : IDisposable
                     var caCert = new X509Certificate2(tlsRootCertFile);
 #pragma warning restore SYSLIB0057
                     handler.SslOptions.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
-                    {
-                        if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-                        if (cert == null || chain == null) return false;
-                        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                        chain.ChainPolicy.CustomTrustStore.Add(caCert);
-                        return chain.Build(new X509Certificate2(cert));
-                    };
+                        CustomRootCertificateValidator.Validate(caCert, cert, chain, errors);
                 }
-                options.HttpHandler = handler;
+                transport = handler;
             }
 #endif
+
+            // Where the SDK configures no transport, use the one the gRPC client would create
+            // itself, so that the user agent handler can sit on top of it.
+#if NET8_0_OR_GREATER
+            transport ??= new SocketsHttpHandler { EnableMultipleHttp2Connections = true };
+#else
+            // .NET Framework has no HTTP/2 in HttpClientHandler: the gRPC client keeps choosing
+            // the transport there, as before.
+            if (!System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription
+                    .StartsWith(".NET Framework", StringComparison.Ordinal))
+            {
+                transport = new HttpClientHandler();
+            }
+#endif
+            if (transport != null)
+            {
+                // The channel owns this handler: it is disposed with the channel.
+                options.HttpHandler = new UserAgentHandler(sdkUserAgent, transport);
+                options.DisposeHttpClient = true;
+            }
+
             return options;
         }
 
@@ -118,13 +161,7 @@ internal class SpiceFlightClient : IDisposable
                     var caCert = new X509Certificate2(tlsRootCertFile);
 #pragma warning restore SYSLIB0057
                 handler.SslOptions.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
-                {
-                    if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-                    if (cert == null || chain == null) return false;
-                    chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                    chain.ChainPolicy.CustomTrustStore.Add(caCert);
-                    return chain.Build(new X509Certificate2(cert));
-                };
+                    CustomRootCertificateValidator.Validate(caCert, cert, chain, errors);
             }
             messageHandler = handler;
         }
@@ -134,7 +171,7 @@ internal class SpiceFlightClient : IDisposable
             messageHandler = new HttpClientHandler();
         }
         
-        options.HttpClient = new HttpClient(messageHandler)
+        options.HttpClient = new HttpClient(new UserAgentHandler(sdkUserAgent, messageHandler))
         {
             DefaultRequestHeaders =
             {
@@ -143,9 +180,6 @@ internal class SpiceFlightClient : IDisposable
                     : AuthHeaderBuilder.BasicAuth(appId!, apiKey)
             }
         };
-
-        // Add user agent header using common helper
-        options.HttpClient.DefaultRequestHeaders.Add("User-Agent", UserAgentHelper.BuildUserAgent(userAgent));
 
         return options;
     }
@@ -165,7 +199,10 @@ internal class SpiceFlightClient : IDisposable
         _httpClient = options.HttpClient;
 
         _channel = GrpcChannel.ForAddress(address, options);
-        _flightClient = new FlightClient(_channel);
+
+        // Every query call goes through the interceptor, which turns a failure of the transport
+        // into the exception the SDK throws. The handshake reports its own failures.
+        _flightClient = new FlightClient(_channel.Intercept(new ErrorMappingInterceptor()));
 
         // A Bearer key is the credential itself and goes out on every call; only a Spice Cloud
         // key is exchanged for a session token through the Basic handshake.
@@ -177,29 +214,29 @@ internal class SpiceFlightClient : IDisposable
 
     private async Task AuthenticateAsync()
     {
-        var stream = _flightClient.Handshake();
+        var stream = new FlightClient(_channel).Handshake();
 
-        Metadata headers;
+        Metadata.Entry? token;
+        Exception? failure = null;
         try
         {
-            headers = await stream.ResponseHeadersAsync.ConfigureAwait(false);
+            var headers = await stream.ResponseHeadersAsync.ConfigureAwait(false);
+            token = headers.Get("authorization");
+            if (token == null)
+            {
+                // No token in the headers: the runtime has either refused the sign-in or sends
+                // the token in the trailers. Both are known only once the call has ended, so see
+                // it to its end. A call that failed ends with the status that says why.
+                token = await ReadTrailerTokenAsync(stream).ConfigureAwait(false);
+                if (token == null)
+                {
+                    token = TryGetTrailerToken(stream, out failure);
+                }
+            }
         }
         catch (RpcException ex)
         {
-            throw new SpiceException(
-                SpiceStatus.FailedToAuthenticate,
-                $"Failed to authenticate: {DescribeRpcFailure(ex)}",
-                ex);
-        }
-
-        // Trailers are only readable once the call has completed. Reading them
-        // eagerly throws InvalidOperationException on a handshake that failed,
-        // which masks the gRPC status that says what actually went wrong.
-        Exception? failure = null;
-        var token = headers.Get("authorization");
-        if (token == null)
-        {
-            token = TryGetTrailerToken(stream, out failure);
+            throw SignInFailure(ex);
         }
 
         if (token == null || _httpClient == null)
@@ -213,6 +250,48 @@ internal class SpiceFlightClient : IDisposable
         }
 
         _httpClient.DefaultRequestHeaders.Authorization = AuthenticationHeaderValue.Parse(token.Value);
+    }
+
+    /// <summary>
+    /// Sees a handshake that carried no token in its headers to its end, bounded by
+    /// <see cref="SignInCompletionTimeout"/>, and reads the token from its trailers.
+    /// </summary>
+    /// <returns>The token entry, or null when the call ended without one</returns>
+    /// <exception cref="RpcException">Thrown with the status of a handshake that failed</exception>
+    /// <exception cref="SpiceException">Thrown when the runtime does not end the handshake in time</exception>
+    private static async Task<Metadata.Entry?> ReadTrailerTokenAsync(
+        AsyncDuplexStreamingCall<FlightHandshakeRequest, FlightHandshakeResponse> stream)
+    {
+        using var bound = new CancellationTokenSource(SignInCompletionTimeout);
+        try
+        {
+            await stream.RequestStream.CompleteAsync().ConfigureAwait(false);
+            while (await stream.ResponseStream.MoveNext(bound.Token).ConfigureAwait(false))
+            {
+            }
+        }
+        catch (Exception ex) when (bound.IsCancellationRequested && ex is RpcException or OperationCanceledException)
+        {
+            stream.Dispose();
+            throw new SpiceException(
+                SpiceStatus.DeadlineExceeded,
+                $"Failed to sign in: the runtime sent no authorization token and did not end the sign-in within {SignInCompletionTimeout.TotalSeconds:0.###} seconds.",
+                ex);
+        }
+
+        return TryGetTrailerToken(stream, out _);
+    }
+
+    /// <summary>
+    /// Creates the exception for a handshake the transport reports as failed. Only a runtime
+    /// that refuses the key is <see cref="SpiceStatus.FailedToAuthenticate"/>; any other failure,
+    /// such as a runtime that cannot be reached, keeps its own status, as on every other call.
+    /// </summary>
+    private static SpiceException SignInFailure(RpcException ex)
+    {
+        var status = TransportErrors.ToSpiceStatus(ex.StatusCode);
+        var what = status == SpiceStatus.FailedToAuthenticate ? "Failed to authenticate" : "Failed to sign in";
+        return new SpiceException(status, $"{what}: {DescribeRpcFailure(ex)}", ex);
     }
 
     /// <summary>
@@ -270,27 +349,249 @@ internal class SpiceFlightClient : IDisposable
         };
     }
 
-    internal async Task<FlightClientRecordBatchStreamReader> SqlAsync(string sql)
+    internal async Task<QueryResultReader> SqlAsync(string sql)
     {
         if (string.IsNullOrEmpty(sql))
         {
             throw new ArgumentException("No SQL provided");
         }
 
-        return await _retryPolicy.ExecuteAsync(async () =>
+        // Asking for the ticket is repeated when it fails with a status that may be temporary.
+        // Fetching the result is not: a failure there does not say whether the runtime ran the
+        // statement, and one that changes data must not be sent twice.
+        var ticket = await _retryPolicy.ExecuteAsync(async () =>
         {
             var descriptor = FlightDescriptor.CreateCommandDescriptor(sql);
-            var flightInfo = await _flightClient.GetInfo(descriptor);
+            var flightInfo = await _flightClient.GetInfo(descriptor).ConfigureAwait(false);
 
             var endpoints = flightInfo.Endpoints;
             if (endpoints.Count == 0)
             {
-                throw new InvalidOperationException("Failed to get endpoint from flight info");
+                throw new SpiceException(SpiceStatus.Internal, "The runtime returned no endpoint for the query.");
             }
 
-            var stream = _flightClient.GetStream(endpoints[0].Ticket);
-            return stream.ResponseStream;
+            return endpoints[0].Ticket;
+        }).ConfigureAwait(false);
+
+        return await OpenResultAsync(ticket, onDispose: null).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs a parameterized query as a Flight SQL prepared statement: create the statement,
+    /// bind the parameter batch with DoPut, ask for its result with GetFlightInfo and read the
+    /// result with DoGet. It uses the same channel, credentials and limits as <see cref="SqlAsync"/>.
+    /// </summary>
+    /// <param name="sql">SQL with positional placeholders ($1, $2, ...)</param>
+    /// <param name="parameters">One row holding the parameter values, or null for none</param>
+    internal async Task<QueryResultReader> SqlWithParamsAsync(string sql, RecordBatch? parameters)
+    {
+        if (string.IsNullOrEmpty(sql))
+        {
+            throw new ArgumentException("No SQL provided", nameof(sql));
+        }
+
+        // Creating the statement, binding its parameters and asking for the ticket are repeated,
+        // from the start, when one of them fails with a status that may be temporary. Fetching
+        // the result is not, for the reason given in SqlAsync.
+        var (statement, ticket) = await _retryPolicy.ExecuteAsync(async () =>
+        {
+            var handle = await CreatePreparedStatementAsync(sql).ConfigureAwait(false);
+            try
+            {
+                if (parameters != null)
+                {
+                    handle = await BindParametersAsync(handle, parameters).ConfigureAwait(false);
+                }
+
+                var descriptor = FlightDescriptor.CreateCommandDescriptor(FlightSqlMessages.PreparedStatementQuery(handle));
+                var flightInfo = await _flightClient.GetInfo(descriptor).ConfigureAwait(false);
+                if (flightInfo.Endpoints.Count == 0)
+                {
+                    throw new SpiceException(SpiceStatus.Internal, "The runtime returned no endpoint for the query.");
+                }
+
+                return (handle, flightInfo.Endpoints[0].Ticket);
+            }
+            catch
+            {
+                // The failure that brought us here is the one to report, and at once.
+                ClosePreparedStatementInBackground(handle);
+                throw;
+            }
+        }).ConfigureAwait(false);
+
+        try
+        {
+            return await OpenResultAsync(ticket, () => ClosePreparedStatementInBackground(statement))
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            ClosePreparedStatementInBackground(statement);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Starts reading the result behind a ticket. Both query paths end here, so both return
+    /// the same stream, with the same cancellation and the same errors.
+    /// </summary>
+    /// <param name="ticket">The ticket the runtime issued for the result</param>
+    /// <param name="onDispose">Runs once when the stream is disposed, and must not block</param>
+    private async Task<QueryResultReader> OpenResultAsync(FlightTicket ticket, Action? onDispose)
+    {
+        // The stream owns this source: cancelling it is how a read that is waiting for the
+        // next batch gets cancelled.
+        var callCancellation = new CancellationTokenSource();
+        FlightRecordBatchStreamingCall? call = null;
+        try
+        {
+            call = _flightClient.GetStream(ticket, new Metadata(), null, callCancellation.Token);
+            var schema = await ReadSchemaAsync(call).ConfigureAwait(false);
+            return new QueryResultReader(call, callCancellation, schema, onDispose);
+        }
+        catch
+        {
+            call?.Dispose();
+            callCancellation.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Reads the schema that opens a result stream. A stream that ends before its schema, or
+    /// opens with something else, is a failure of the runtime: the Flight library reports it
+    /// with a bare <see cref="Exception"/>, which the SDK turns into its own.
+    /// </summary>
+    private static async Task<Schema> ReadSchemaAsync(FlightRecordBatchStreamingCall call)
+    {
+        try
+        {
+            return await call.ResponseStream.Schema.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex.GetType() == typeof(Exception))
+        {
+            throw new SpiceException(
+                SpiceStatus.Internal, $"The runtime returned a result the SDK could not read: {ex.Message}.", ex);
+        }
+    }
+
+    private async Task<ByteString> CreatePreparedStatementAsync(string sql)
+    {
+        var action = new FlightAction(
+            FlightSqlMessages.CreatePreparedStatementAction, FlightSqlMessages.CreatePreparedStatementRequest(sql));
+        using var call = _flightClient.DoAction(action);
+
+        ByteString? handle = null;
+        while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+        {
+            var body = call.ResponseStream.Current.Body;
+            handle ??= ReadFlightSql(() => FlightSqlMessages.ReadCreatePreparedStatementResult(body));
+        }
+
+        return handle ?? throw new SpiceException(SpiceStatus.Internal, "The runtime returned no prepared statement.");
+    }
+
+    /// <summary>
+    /// Reads a Flight SQL message. One the SDK cannot read is a failure of the runtime, so it
+    /// surfaces as the SDK's exception and not as the parser's.
+    /// </summary>
+    private static T ReadFlightSql<T>(Func<T> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (ex is InvalidProtocolBufferException or InvalidOperationException)
+        {
+            throw new SpiceException(
+                SpiceStatus.Internal, "The runtime returned a prepared statement result the SDK could not read.", ex);
+        }
+    }
+
+    /// <summary>
+    /// Binds one row of parameter values. Returns the handle to use from here on: a server may
+    /// answer the DoPut with a new one, and the old one is then no longer valid.
+    /// </summary>
+    private async Task<ByteString> BindParametersAsync(ByteString handle, RecordBatch parameters)
+    {
+        var descriptor = FlightDescriptor.CreateCommandDescriptor(FlightSqlMessages.PreparedStatementQuery(handle));
+        using var call = _flightClient.StartPut(descriptor);
+        try
+        {
+            await call.RequestStream.WriteAsync(parameters).ConfigureAwait(false);
+            await call.RequestStream.CompleteAsync().ConfigureAwait(false);
+        }
+        catch (SpiceException)
+        {
+            // A runtime that refuses the bind ends the call, and a write that is still under way
+            // is cancelled with it. Why the call ended is what the runtime answered, and that is
+            // on the response: reading it throws the runtime's status.
+            while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+            {
+            }
+
+            throw;
+        }
+
+        var current = handle;
+        while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+        {
+            var metadata = call.ResponseStream.Current.ApplicationMetadata;
+            var updated = ReadFlightSql(() => FlightSqlMessages.ReadDoPutPreparedStatementResult(metadata));
+            if (updated != null)
+            {
+                current = updated;
+            }
+        }
+
+        return current;
+    }
+
+    /// <summary>
+    /// Asks the runtime to close a prepared statement, without waiting for the answer. Closing
+    /// is a courtesy: the runtime drops the statement with the session anyway. A failure here
+    /// must hide neither the result the caller already has nor the error that is on its way,
+    /// and the call is bounded by <see cref="CloseStatementTimeout"/>. A client that is disposed
+    /// while a close is on its way waits for it, for at most <see cref="CloseDrainTimeout"/>.
+    /// </summary>
+    private void ClosePreparedStatementInBackground(ByteString handle)
+    {
+        var close = Task.Run(async () =>
+        {
+            try
+            {
+                var action = new FlightAction(
+                    FlightSqlMessages.ClosePreparedStatementAction,
+                    FlightSqlMessages.ClosePreparedStatementRequest(handle));
+                using var call = _flightClient.DoAction(
+                    action, new Metadata(), DateTime.UtcNow.Add(CloseStatementTimeout));
+                while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+                {
+                }
+            }
+            catch (Exception)
+            {
+            }
         });
+
+        // Dispose waits a moment for the closes that are still on their way.
+        lock (_pendingCloses)
+        {
+            _pendingCloses.Add(close);
+        }
+
+        _ = close.ContinueWith(
+            done =>
+            {
+                lock (_pendingCloses)
+                {
+                    _pendingCloses.Remove(done);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     /// <summary>
@@ -357,6 +658,20 @@ internal class SpiceFlightClient : IDisposable
 
         if (disposing)
         {
+            // A close that is still on its way would be cut off with the channel, and the
+            // statement would stay open on the runtime until its session ends.
+            Task[] pending;
+            lock (_pendingCloses)
+            {
+                pending = _pendingCloses.ToArray();
+            }
+
+            if (pending.Length > 0)
+            {
+                // The closes swallow their own failures, so this only ever runs out of time.
+                Task.WaitAll(pending, CloseDrainTimeout);
+            }
+
             // FlightClient doesn't implement IDisposable, but its underlying channel does
             _channel?.Dispose();
             _httpClient?.Dispose();

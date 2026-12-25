@@ -37,7 +37,9 @@ public class SpiceClientBuilder
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
     /// <remarks>
     /// Accepts <c>grpc://</c>, <c>grpc+tcp://</c>, <c>grpc+tls://</c>, <c>http://</c>, and <c>https://</c>
-    /// addresses. <c>grpc+tls://</c> and <c>https://</c> connect over TLS.
+    /// addresses. <c>grpc+tls://</c> and <c>https://</c> connect over TLS. An address without a
+    /// scheme connects over TLS when TLS is asked for. An address with a scheme that has no TLS
+    /// contradicts a TLS setting: <see cref="Build"/> refuses that pair.
     /// </remarks>
     /// <exception cref="System.ArgumentException">Thrown when flightAddress is null or whitespace, or uses an unsupported scheme.</exception>
     public SpiceClientBuilder WithFlightAddress(string flightAddress)
@@ -50,6 +52,7 @@ public class SpiceClientBuilder
         // Validate the scheme up front so a bad address fails here rather than in Build().
         FlightAddress.Normalize(flightAddress, _spiceClient.UseTls, out _);
         _spiceClient.FlightAddress = flightAddress;
+        _spiceClient.FlightAddressSetByCaller = true;
         return this;
     }
 
@@ -58,6 +61,10 @@ public class SpiceClientBuilder
     /// </summary>
     /// <param name="httpAddress">HTTP address for runtime operations</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
+    /// <remarks>
+    /// An <c>https://</c> address connects over TLS. Any other address contradicts a TLS
+    /// setting: <see cref="Build"/> refuses that pair.
+    /// </remarks>
     /// <exception cref="System.ArgumentException">Thrown when httpAddress is null or whitespace.</exception>
     public SpiceClientBuilder WithHttpAddress(string httpAddress)
     {
@@ -67,6 +74,7 @@ public class SpiceClientBuilder
         ThrowHelper.ThrowIfNullOrWhiteSpace(httpAddress, nameof(httpAddress));
 #endif
         _spiceClient.HttpAddress = httpAddress;
+        _spiceClient.HttpAddressSetByCaller = true;
         return this;
     }
 
@@ -120,6 +128,11 @@ public class SpiceClientBuilder
     /// <summary>
     /// Sets the client's max retries count. 
     /// </summary>
+    /// <remarks>
+    /// A query repeats the steps that come before its result is fetched when one of them fails
+    /// with a status that may be temporary. Fetching the result is never repeated: a failure
+    /// there does not say whether the runtime ran the statement.
+    /// </remarks>
     /// <param name="maxRetries">Max retries for request</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
     /// <exception cref="System.ArgumentOutOfRangeException">Thrown when maxRetries is negative.</exception>
@@ -154,6 +167,13 @@ public class SpiceClientBuilder
     /// <summary>
     /// Sets whether to use TLS for connections.
     /// </summary>
+    /// <remarks>
+    /// With TLS asked for, here or by configuring a TLS certificate, <see cref="Build"/> refuses an
+    /// address passed to <see cref="WithFlightAddress"/> or <see cref="WithHttpAddress"/> whose
+    /// scheme has no TLS, instead of connecting without it. An address that is not set stays at its
+    /// local default, which has no TLS: the client is built, and the calls that would use that
+    /// address throw <see cref="InvalidOperationException"/>. Set both addresses when both are used.
+    /// </remarks>
     /// <param name="useTls">Whether to use TLS (true) or plaintext (false)</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
     public SpiceClientBuilder WithTls(bool useTls = true)
@@ -165,6 +185,10 @@ public class SpiceClientBuilder
     /// <summary>
     /// Sets the paths to PEM-encoded client certificate and key files for mTLS.
     /// </summary>
+    /// <remarks>
+    /// The .NET Standard 2.0 build of the SDK cannot apply a client certificate:
+    /// <see cref="Build"/> throws <see cref="NotSupportedException"/> there when this is set.
+    /// </remarks>
     /// <param name="certFile">Path to the client certificate PEM file.</param>
     /// <param name="keyFile">Path to the client private key PEM file.</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
@@ -179,6 +203,13 @@ public class SpiceClientBuilder
     /// <summary>
     /// Sets the path to a PEM-encoded CA certificate file for server verification.
     /// </summary>
+    /// <remarks>
+    /// The CA becomes the only trust anchor for the Flight and HTTP connections: the system
+    /// certificate store is not used. The server's certificate must chain to this CA and must be
+    /// issued for the host in the address.
+    /// The .NET Standard 2.0 build of the SDK cannot apply a custom root:
+    /// <see cref="Build"/> throws <see cref="NotSupportedException"/> there when this is set.
+    /// </remarks>
     /// <param name="caFile">Path to the CA certificate PEM file.</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
     public SpiceClientBuilder WithTlsRootCertificate(string caFile)
@@ -192,8 +223,21 @@ public class SpiceClientBuilder
     /// Initiates <see cref="SpiceClient" /> with provided parameters.
     /// </summary>
     /// <returns>The current instance of <see cref="SpiceClient"/> for method chaining.</returns>
-    /// <exception cref="Spice.Errors.SpiceException">Spice exception</exception>
-    /// <exception cref="Grpc.Core.RpcException">gRPC exception</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when signing in to Spice Cloud fails: with <see cref="Spice.Errors.SpiceStatus.FailedToAuthenticate"/>
+    /// when the key is refused, and otherwise with the status of what went wrong, such as
+    /// <see cref="Spice.Errors.SpiceStatus.Unavailable"/> when Spice Cloud cannot be reached
+    /// </exception>
+    /// <exception cref="System.ArgumentException">Thrown when the Flight address is not valid</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when only one of the TLS client certificate and its key is configured, and when TLS
+    /// is asked for while an address passed to <see cref="WithFlightAddress"/> or
+    /// <see cref="WithHttpAddress"/> names a scheme without TLS
+    /// </exception>
+    /// <exception cref="System.NotSupportedException">
+    /// Thrown by the .NET Standard 2.0 build of the SDK when a custom TLS root certificate or a TLS
+    /// client certificate is configured: that build cannot apply them
+    /// </exception>
     public SpiceClient Build()
     {
         _spiceClient.Init();

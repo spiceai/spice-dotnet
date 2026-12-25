@@ -20,62 +20,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-using Grpc.Core;
 using Polly;
 using Polly.Retry;
+using Spice.Errors;
 
 namespace Spice.Common;
 
 /// <summary>
 /// Factory for creating retry policies used by Spice clients.
-/// Centralizes retry logic configuration for consistency across Flight and ADBC clients.
+/// Centralizes the retry configuration of the Flight client.
 /// </summary>
 internal static class RetryPolicyFactory
 {
     /// <summary>
-    /// Status codes that should trigger a retry.
-    /// </summary>
-    private static readonly HashSet<string> RetryableErrorMessages = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "unavailable",
-        "deadline exceeded",
-        "aborted",
-        "internal",
-        "unknown"
-    };
-
-    /// <summary>
-    /// Creates an async retry policy for RPC exceptions (used by Flight client).
+    /// Creates an async retry policy for failed Flight calls (used by Flight client). A call
+    /// is repeated when its status says the failure may be temporary.
     /// </summary>
     public static AsyncRetryPolicy CreateRpcRetryPolicy(int maxRetries, Action<Exception, TimeSpan, int>? onRetry = null)
     {
         return Policy
-            .Handle<RpcException>(ex =>
-                ex.Status.StatusCode is StatusCode.Unavailable
-                    or StatusCode.DeadlineExceeded
-                    or StatusCode.Aborted
-                    or StatusCode.Internal
-                    or StatusCode.Unknown)
-            .WaitAndRetryAsync(
-                retryCount: maxRetries,
-                sleepDurationProvider: CalculateSleepDuration,
-                onRetry: (exception, timespan, retryAttempt, _) =>
-                {
-                    onRetry?.Invoke(exception, timespan, retryAttempt);
-                });
-    }
-
-    /// <summary>
-    /// Creates an async retry policy for general exceptions (used by ADBC client).
-    /// </summary>
-    public static AsyncRetryPolicy CreateGeneralRetryPolicy<TException>(
-        int maxRetries,
-        Func<TException, bool>? additionalPredicate = null,
-        Action<Exception, TimeSpan, int>? onRetry = null) where TException : Exception
-    {
-        return Policy
-            .Handle<TException>(ex => additionalPredicate?.Invoke(ex) ?? true)
-            .Or<Exception>(IsRetryableException)
+            .Handle<SpiceException>(ex =>
+                ex.InnerException is Grpc.Core.RpcException
+                && ex.Status is SpiceStatus.Unavailable
+                    or SpiceStatus.DeadlineExceeded
+                    or SpiceStatus.Aborted
+                    or SpiceStatus.Internal
+                    or SpiceStatus.Unknown)
             .WaitAndRetryAsync(
                 retryCount: maxRetries,
                 sleepDurationProvider: CalculateSleepDuration,
@@ -91,22 +61,6 @@ internal static class RetryPolicyFactory
     public static TimeSpan CalculateSleepDuration(int retryAttempt)
     {
         return TimeSpan.FromSeconds(retryAttempt * 1.5);
-    }
-
-    /// <summary>
-    /// Determines if an exception is retryable based on its message.
-    /// </summary>
-    public static bool IsRetryableException(Exception ex)
-    {
-        var message = ex.Message.ToLowerInvariant();
-        foreach (var errorMessage in RetryableErrorMessages)
-        {
-            if (message.Contains(errorMessage))
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     /// <summary>

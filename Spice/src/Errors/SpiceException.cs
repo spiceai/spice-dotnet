@@ -23,21 +23,41 @@ SOFTWARE.
 namespace Spice.Errors;
 
 /// <summary>
-/// Spice Client SDK exceptions.
+/// The exception the SDK throws when a query fails: the runtime rejected it, the runtime could
+/// not be reached, or the result stream broke while it was being read.
 /// </summary>
+/// <remarks>
+/// <see cref="Status"/> says why. <see cref="Exception.Message"/> is the message the runtime
+/// sent, and <see cref="Exception.InnerException"/> is the error of the underlying transport.
+/// Cancelling a call through a <see cref="System.Threading.CancellationToken"/> throws
+/// <see cref="OperationCanceledException"/>, and invalid arguments throw
+/// <see cref="ArgumentException"/>; neither is a <see cref="SpiceException"/>.
+/// </remarks>
 [Serializable]
 public class SpiceException : Exception
 {
-    public SpiceStatus Status { get; private set; }
+    /// <summary>
+    /// Why the call failed.
+    /// </summary>
+    public SpiceStatus Status { get; }
 
-    internal SpiceException(SpiceStatus status) : this(status, status.ToString()) {}
-
-    internal SpiceException(SpiceStatus status, string message) : base(message)
+    /// <summary>
+    /// Creates an exception with a status and a message.
+    /// </summary>
+    /// <param name="status">Why the call failed</param>
+    /// <param name="message">The message that describes the failure</param>
+    public SpiceException(SpiceStatus status, string message) : base(message)
     {
         Status = status;
     }
 
-    internal SpiceException(SpiceStatus status, string message, Exception? innerException)
+    /// <summary>
+    /// Creates an exception with a status, a message and the error that caused it.
+    /// </summary>
+    /// <param name="status">Why the call failed</param>
+    /// <param name="message">The message that describes the failure</param>
+    /// <param name="innerException">The error of the underlying transport, if any</param>
+    public SpiceException(SpiceStatus status, string message, Exception? innerException)
         : base(message, innerException)
     {
         Status = status;

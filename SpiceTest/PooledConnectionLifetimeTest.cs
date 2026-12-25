@@ -56,7 +56,7 @@ public class PooledConnectionLifetimeTest
     [Test]
     public void Test_PooledConnectionLifetime_SetWhenClientCertificateConfigured()
     {
-        using var pki = new MtlsTest.TestPki();
+        using var pki = new TestPki();
         using var httpClient = new SpiceHttpClient(
             "https://127.0.0.1:1", apiKey: null, userAgent: null,
             tlsClientCertFile: pki.ClientCertFile, tlsClientKeyFile: pki.ClientKeyFile, tlsRootCertFile: pki.CaCertFile);
@@ -70,7 +70,7 @@ public class PooledConnectionLifetimeTest
     [Test]
     public void Test_PooledConnectionLifetime_SetWhenOnlyRootCertificateConfigured()
     {
-        using var pki = new MtlsTest.TestPki();
+        using var pki = new TestPki();
         using var httpClient = new SpiceHttpClient(
             "https://127.0.0.1:1", apiKey: null, userAgent: null,
             tlsClientCertFile: null, tlsClientKeyFile: null, tlsRootCertFile: pki.CaCertFile);

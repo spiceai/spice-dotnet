@@ -20,10 +20,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Spice.Common;
+using Spice.Errors;
 using Spice.Datasets;
 using Spice.Nsql;
 using Spice.Query;
@@ -83,13 +85,7 @@ internal class SpiceHttpClient : ISpiceHttpClient
                 var caCert = new System.Security.Cryptography.X509Certificates.X509Certificate2(tlsRootCertFile);
 #pragma warning restore SYSLIB0057
                 handler.SslOptions.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
-                {
-                    if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-                    if (cert == null || chain == null) return false;
-                    chain.ChainPolicy.TrustMode = System.Security.Cryptography.X509Certificates.X509ChainTrustMode.CustomRootTrust;
-                    chain.ChainPolicy.CustomTrustStore.Add(caCert);
-                    return chain.Build(new System.Security.Cryptography.X509Certificates.X509Certificate2(cert));
-                };
+                    CustomRootCertificateValidator.Validate(caCert, cert, chain, errors);
             }
             _httpClient = new HttpClient(handler);
         }
@@ -136,7 +132,11 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <param name="sql">SQL to be executed against Spice</param>
     /// <returns>A task representing asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
     public Task<string> QueryAsync(string sql)
     {
 #if NET8_0_OR_GREATER
@@ -155,7 +155,11 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <param name="datasetName">The name of the dataset to refresh</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
     public Task RefreshDatasetAsync(string datasetName) => RefreshDatasetAsync(datasetName, null);
 
     /// <summary>
@@ -170,7 +174,11 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// </remarks>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty, is "." or "..",
     /// contains '/', '\' or '%', or is not valid UTF-16 (a name that could reach another route)</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
     public async Task RefreshDatasetAsync(string datasetName, RefreshOptions? options)
     {
 #if NET8_0_OR_GREATER
@@ -182,9 +190,18 @@ internal class SpiceHttpClient : ISpiceHttpClient
 #endif
 
         var url = $"{_httpAddress}/v1/datasets/{DatasetPathSegment(datasetName)}/acceleration/refresh";
-        using var content = new StringContent(options?.ToJson() ?? "{}", Encoding.UTF8, "application/json");
-        var response = await _httpClient.PostAsync(url, content).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(options?.ToJson() ?? "{}", Encoding.UTF8, "application/json"),
+        };
+        var (status, body) = await SendAsync(request, CancellationToken.None).ConfigureAwait(false);
+
+        if (!IsSuccess(status))
+        {
+            throw TransportErrors.FromHttpStatus(
+                status,
+                $"Refreshing dataset \"{datasetName}\" failed with status {(int)status} ({status}): {ExtractErrorMessage(body)}");
+        }
     }
 
     /// <summary>
@@ -311,8 +328,12 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// </summary>
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>One entry per component, in the order the runtime reports them</returns>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
-    /// <exception cref="System.Text.Json.JsonException">Thrown when the response is not a list of components</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public async Task<IReadOnlyList<ConnectionDetails>> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -322,26 +343,22 @@ internal class SpiceHttpClient : ISpiceHttpClient
 #endif
 
         var url = $"{_httpAddress}/v1/status";
-        using var response = await _httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        var (status, body) = await SendAsync(request, cancellationToken).ConfigureAwait(false);
 
-#if NET8_0_OR_GREATER
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-#else
-        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-#endif
-
-        if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+        if (status == HttpStatusCode.Forbidden)
         {
-            throw new HttpRequestException(
+            throw TransportErrors.FromHttpStatus(
+                status,
                 "Reading runtime status failed: the configured API key does not allow reading runtime status, use a key with read access.");
         }
-        if (!response.IsSuccessStatusCode)
+        if (!IsSuccess(status))
         {
-            throw new HttpRequestException(
-                $"GET {url} failed with status {(int)response.StatusCode} ({response.StatusCode}): {ExtractErrorMessage(body)}");
+            throw TransportErrors.FromHttpStatus(
+                status, $"GET {url} failed with status {(int)status} ({status}): {ExtractErrorMessage(body)}");
         }
 
-        return ParseRuntimeStatus(body);
+        return ReadJson("GET /v1/status", () => ParseRuntimeStatus(body));
     }
 
     /// <summary>
@@ -446,7 +463,12 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <returns>The matches, ordered by descending score</returns>
     /// <exception cref="System.ArgumentNullException">Thrown when request is null</exception>
     /// <exception cref="System.ArgumentException">Thrown when the search text is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public async Task<SearchResponse> SearchAsync(SearchRequest request, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -462,24 +484,22 @@ internal class SpiceHttpClient : ISpiceHttpClient
         var url = $"{_httpAddress}/v1/search";
         var json = JsonSerializer.Serialize(request, SearchJsonOptions);
 
-        using var content = new StringContent(json, Encoding.UTF8, "application/json");
-        using var response = await _httpClient.PostAsync(url, content, cancellationToken).ConfigureAwait(false);
+        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+        var (status, body) = await SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
 
-#if NET8_0_OR_GREATER
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-#else
-        // netstandard2.0 has no CancellationToken overload for ReadAsStringAsync.
-        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-#endif
-
-        if (!response.IsSuccessStatusCode)
+        if (!IsSuccess(status))
         {
             // Surface the runtime's own message — it names what the caller needs to fix.
-            throw new HttpRequestException(
-                $"Search failed with status {(int)response.StatusCode}: {ExtractErrorMessage(body)}");
+            throw TransportErrors.FromHttpStatus(
+                status, $"Search failed with status {(int)status}: {ExtractErrorMessage(body)}");
         }
 
-        return JsonSerializer.Deserialize<SearchResponse>(body, SearchJsonOptions) ?? new SearchResponse();
+        return ReadJson(
+            "POST /v1/search",
+            () => JsonSerializer.Deserialize<SearchResponse>(body, SearchJsonOptions) ?? new SearchResponse());
     }
 
     /// <summary>
@@ -487,7 +507,12 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// </summary>
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>The running queries, empty when none are running</returns>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public async Task<IReadOnlyList<ActiveQuery>> ListActiveQueriesAsync(CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -497,26 +522,22 @@ internal class SpiceHttpClient : ISpiceHttpClient
 #endif
 
         var url = $"{_httpAddress}/v1/sql/active";
-        using var response = await _httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        var (status, body) = await SendAsync(request, cancellationToken).ConfigureAwait(false);
 
-#if NET8_0_OR_GREATER
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-#else
-        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-#endif
-
-        if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+        if (status == HttpStatusCode.Forbidden)
         {
-            throw new HttpRequestException(
+            throw TransportErrors.FromHttpStatus(
+                status,
                 "Listing active queries failed: the configured API key does not allow listing queries, use a key with write access.");
         }
-        if (!response.IsSuccessStatusCode)
+        if (!IsSuccess(status))
         {
-            throw new HttpRequestException(
-                $"GET {url} failed with status {(int)response.StatusCode} ({response.StatusCode}): {ExtractErrorMessage(body)}");
+            throw TransportErrors.FromHttpStatus(
+                status, $"GET {url} failed with status {(int)status} ({status}): {ExtractErrorMessage(body)}");
         }
 
-        var decoded = JsonSerializer.Deserialize<ActiveQueriesResponse>(body);
+        var decoded = ReadJson("GET /v1/queries", () => JsonSerializer.Deserialize<ActiveQueriesResponse>(body));
         return decoded?.Queries ?? new List<ActiveQuery>();
     }
 
@@ -527,7 +548,12 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when queryId is null, empty, or not a valid UUID</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public async Task CancelActiveQueryAsync(string queryId, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -550,32 +576,25 @@ internal class SpiceHttpClient : ISpiceHttpClient
         }
 
         var url = $"{_httpAddress}/v1/sql/{Uri.EscapeDataString(queryId)}/cancel";
-        using var response = await _httpClient.PostAsync(url, content: null, cancellationToken).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        var (status, body) = await SendAsync(request, cancellationToken).ConfigureAwait(false);
 
-#if NET8_0_OR_GREATER
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-#else
-        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-#endif
-
-        switch (response.StatusCode)
+        if (IsSuccess(status))
         {
-            case System.Net.HttpStatusCode.OK:
-                return;
-            case System.Net.HttpStatusCode.BadRequest:
-                throw new ArgumentException(
-                    $"Query ID \"{queryId}\" is not a valid UUID. Use the QueryId from {nameof(ListActiveQueriesAsync)}.",
-                    nameof(queryId));
-            case System.Net.HttpStatusCode.Forbidden:
-                throw new HttpRequestException(
-                    "Cancelling the query failed: the configured API key does not allow cancelling queries, use a key with write access.");
-            case System.Net.HttpStatusCode.NotFound:
-                throw new HttpRequestException(
-                    $"No active query \"{queryId}\" found: it may have already finished, or it was submitted under a different API key.");
-            default:
-                throw new HttpRequestException(
-                    $"POST {url} failed with status {(int)response.StatusCode} ({response.StatusCode}): {ExtractErrorMessage(body)}");
+            return;
         }
+
+        throw TransportErrors.FromHttpStatus(status, status switch
+        {
+            // The SDK checks the shape of the ID before it sends it, so this is the runtime's verdict.
+            HttpStatusCode.BadRequest =>
+                $"The runtime did not accept query ID \"{queryId}\": it is not a valid UUID. Use the QueryId from {nameof(ListActiveQueriesAsync)}.",
+            HttpStatusCode.Forbidden =>
+                "Cancelling the query failed: the configured API key does not allow cancelling queries, use a key with write access.",
+            HttpStatusCode.NotFound =>
+                $"No active query \"{queryId}\" found: it may have already finished, or it was submitted under a different API key.",
+            _ => $"POST {url} failed with status {(int)status} ({status}): {ExtractErrorMessage(body)}",
+        });
     }
 
     /// <summary>
@@ -615,11 +634,18 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <returns>The generated SQL alongside the rows it returned</returns>
     /// <exception cref="System.ArgumentNullException">Thrown when request is null</exception>
     /// <exception cref="System.ArgumentException">Thrown when the query text is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public async Task<NsqlResponse> NsqlAsync(NsqlRequest request, CancellationToken cancellationToken = default)
     {
         var body = await DoNsqlRequestAsync(request, NsqlJsonMediaType, cancellationToken).ConfigureAwait(false);
-        return JsonSerializer.Deserialize<NsqlResponse>(body, NsqlJsonOptions) ?? new NsqlResponse();
+        return ReadJson(
+            "POST /v1/nsql",
+            () => JsonSerializer.Deserialize<NsqlResponse>(body, NsqlJsonOptions) ?? new NsqlResponse());
     }
 
     /// <summary>
@@ -631,7 +657,12 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <returns>The generated SQL</returns>
     /// <exception cref="System.ArgumentNullException">Thrown when request is null</exception>
     /// <exception cref="System.ArgumentException">Thrown when the query text is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public async Task<string> NsqlGenerateSqlAsync(NsqlRequest request, CancellationToken cancellationToken = default)
     {
         var body = await DoNsqlRequestAsync(request, NsqlSqlMediaType, cancellationToken).ConfigureAwait(false);
@@ -663,25 +694,72 @@ internal class SpiceHttpClient : ISpiceHttpClient
         };
         httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
 
-        using var response = await _httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
+        var (status, body) = await SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
 
-#if NET8_0_OR_GREATER
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-#else
-        // netstandard2.0 has no CancellationToken overload for ReadAsStringAsync.
-        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-#endif
-
-        if (!response.IsSuccessStatusCode)
+        if (!IsSuccess(status))
         {
             // The runtime explains NSQL failures in the body - a missing or ambiguous model,
             // or SQL that would not run. Surface it rather than only the status code.
-            throw new HttpRequestException(
-                $"NSQL request failed with status {(int)response.StatusCode}: {ExtractErrorMessage(body)}");
+            throw TransportErrors.FromHttpStatus(
+                status, $"NSQL request failed with status {(int)status}: {ExtractErrorMessage(body)}");
         }
 
         return body;
     }
+
+    /// <summary>
+    /// Sends a request and reads the whole response. This is the one place where the methods
+    /// that report failures talk to the runtime, so it is where a failure of the connection
+    /// becomes the exception the SDK throws.
+    /// </summary>
+    /// <param name="request">The request to send</param>
+    /// <param name="cancellationToken">The caller's token</param>
+    /// <returns>The status the runtime answered with, and the response body</returns>
+    /// <exception cref="SpiceException">The runtime could not be reached, or did not answer in time</exception>
+    /// <exception cref="OperationCanceledException">The caller's token was cancelled</exception>
+    private async Task<(HttpStatusCode Status, string Body)> SendAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+#if NET8_0_OR_GREATER
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+#else
+            // netstandard2.0 has no CancellationToken overload for ReadAsStringAsync.
+            var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+#endif
+            return (response.StatusCode, body);
+        }
+        catch (Exception ex) when (TransportErrors.FromHttpFailure(ex, cancellationToken) is { } failure)
+        {
+            throw failure;
+        }
+    }
+
+    private static bool IsSuccess(HttpStatusCode status) => (int)status >= 200 && (int)status <= 299;
+
+    /// <summary>
+    /// Reads a response body the runtime answered a successful request with. A body the SDK
+    /// cannot read is a failure of the runtime, so it surfaces as the SDK's exception and not
+    /// as the parser's.
+    /// </summary>
+    /// <param name="request">The request the body answers, for the message</param>
+    /// <param name="read">Parses the body</param>
+    private static T ReadJson<T>(string request, Func<T> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (JsonException ex)
+        {
+            throw new SpiceException(
+                SpiceStatus.Internal, $"The runtime's answer to {request} could not be read: {ex.Message}", ex);
+        }
+    }
+
+    private static readonly string[] ErrorMessageProperties = { "error", "message" };
 
     /// <summary>
     /// Pulls the runtime's error message out of a failed response body, falling back to
@@ -699,11 +777,17 @@ internal class SpiceHttpClient : ISpiceHttpClient
         try
         {
             using var document = JsonDocument.Parse(body);
-            if (document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("error", out var error)
-                && error.ValueKind == JsonValueKind.String)
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
             {
-                return error.GetString() ?? body;
+                // Most endpoints answer {"error": "..."}; the dataset endpoints {"message": "..."}.
+                foreach (var property in ErrorMessageProperties)
+                {
+                    if (document.RootElement.TryGetProperty(property, out var message)
+                        && message.ValueKind == JsonValueKind.String)
+                    {
+                        return message.GetString() ?? body;
+                    }
+                }
             }
         }
         catch (JsonException)

@@ -23,7 +23,7 @@ SOFTWARE.
 using System.Text.Json;
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
-using Grpc.Core;
+using Spice.Errors;
 using Spice.Flight;
 
 namespace Spice.Query;
@@ -122,9 +122,10 @@ public sealed class AsyncQuery
                     new GetAsyncQueryResultRequest { QueryId = Id, ChunkIndex = i },
                     cancellationToken).ConfigureAwait(false);
             }
-            catch (RpcException) when (i == 0 && chunkCount == 0)
+            catch (SpiceException missing) when (i == 0 && chunkCount == 0 && missing.Status == SpiceStatus.NotFound)
             {
-                // A missing chunk 0 on a genuinely empty result is not an error.
+                // A result without rows has no chunk 0, and the runtime answers NOT_FOUND for it.
+                // Any other failure says nothing about the result and is the caller's to see.
                 break;
             }
 

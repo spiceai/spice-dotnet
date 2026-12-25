@@ -20,14 +20,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-using Apache.Arrow.Flight.Client;
 using Apache.Arrow.Ipc;
-using Spice.Adbc;
 using Spice.Config;
 using Spice.Datasets;
 using Spice.Flight;
 using Spice.Http;
 using Spice.Nsql;
+using Spice.Params;
 using Spice.Query;
 using Spice.Search;
 using Spice.Status;
@@ -74,28 +73,54 @@ public class SpiceClient : IDisposable
     /// <summary>
     /// Gets or sets the path to a PEM-encoded client certificate file for mTLS.
     /// Must be used together with <see cref="TlsClientKeyFile"/>.
+    /// Not supported by the .NET Standard 2.0 build of the SDK.
     /// </summary>
     public string? TlsClientCertFile { get; internal set; }
 
     /// <summary>
     /// Gets or sets the path to a PEM-encoded client private key file for mTLS.
     /// Must be used together with <see cref="TlsClientCertFile"/>.
+    /// Not supported by the .NET Standard 2.0 build of the SDK.
     /// </summary>
     public string? TlsClientKeyFile { get; internal set; }
 
     /// <summary>
     /// Gets or sets the path to a PEM-encoded CA certificate file for server verification.
-    /// When set, this CA is used instead of the system certificate store.
+    /// When set, this CA is the only trust anchor: the system certificate store is not used, and
+    /// the server's certificate must chain to this CA and be issued for the host in the address.
+    /// Not supported by the .NET Standard 2.0 build of the SDK.
     /// </summary>
     public string? TlsRootCertFile { get; internal set; }
 
+    /// <summary>Whether <see cref="FlightAddress"/> was passed to the builder, as opposed to the default.</summary>
+    internal bool FlightAddressSetByCaller { get; set; }
+
+    /// <summary>Whether <see cref="HttpAddress"/> was passed to the builder, as opposed to the default.</summary>
+    internal bool HttpAddressSetByCaller { get; set; }
+
     private SpiceFlightClient? FlightClient { get; set; }
-    private SpiceAdbcClient? AdbcClient { get; set; }
     private SpiceHttpClient? HttpClient { get; set; }
+
+    // Why this client makes no Flight calls, or no HTTP calls: set by Init() in place of the
+    // transport when TLS is asked for and that transport's address is a default without TLS.
+    private string? _flightRefusal;
+    private string? _httpRefusal;
 
 
     internal void Init()
     {
+#if !NET8_0_OR_GREATER
+        // This build has no code that applies custom certificates to a connection. A client
+        // built without them would connect in a way the caller did not ask for, so refuse.
+        if (TlsRootCertFile != null || TlsClientCertFile != null || TlsClientKeyFile != null)
+        {
+            throw new NotSupportedException(
+                "The .NET Standard 2.0 build of the Spice SDK cannot apply a custom TLS root certificate or a TLS " +
+                "client certificate. Target net10.0 or later to use WithTlsRootCertificate and " +
+                "WithTlsClientCertificate, or remove the setting to verify the server against the system trust store.");
+        }
+#endif
+
         // Validate that client cert and key are either both set or both unset
         bool hasCert = !string.IsNullOrEmpty(TlsClientCertFile);
         bool hasKey = !string.IsNullOrEmpty(TlsClientKeyFile);
@@ -110,9 +135,77 @@ public class SpiceClient : IDisposable
         var useTls = UseTls || schemeRequiresTls;
         var bearerAuth = UseBearerAuth;
 
-        FlightClient = new SpiceFlightClient(flightAddress, MaxRetries, AppId, ApiKey, UserAgent, useTls, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile, bearerAuth);
-        AdbcClient = new SpiceAdbcClient(flightAddress, MaxRetries, AppId, ApiKey, UserAgent, useTls, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile, bearerAuth);
-        HttpClient = new SpiceHttpClient(HttpAddress, ApiKey, UserAgent, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile);
+        // The caller asked for TLS. An address without TLS would be connected to without it,
+        // and without the certificates the caller configured. One the caller passed contradicts
+        // the TLS setting, and the client is refused. One the caller did not pass is the local
+        // default: the client is built, for the calls to the other address, and the calls that
+        // would go to the default are refused.
+        var tlsAskedFor = UseTls || TlsRootCertFile != null || hasCert || hasKey;
+        var flightHasNoTls = !schemeRequiresTls;
+        // Only an https address has TLS. The scheme is read the way the HTTP client reads it,
+        // which takes a backslash in an http address for a slash: "http:\\host" is plain http.
+        var httpHasNoTls = !(Uri.TryCreate(HttpAddress.Trim(), UriKind.Absolute, out var httpUri)
+                             && httpUri.Scheme == Uri.UriSchemeHttps);
+        if (tlsAskedFor && flightHasNoTls && FlightAddressSetByCaller)
+        {
+            throw new InvalidOperationException(
+                $"TLS is asked for, but the Flight address '{FlightAddress}' does not use TLS. " +
+                "Use grpc+tls:// or https://, or remove the TLS settings.");
+        }
+
+        if (tlsAskedFor && httpHasNoTls && HttpAddressSetByCaller)
+        {
+            throw new InvalidOperationException(
+                $"TLS is asked for, but the HTTP address '{HttpAddress}' does not use TLS. " +
+                "Use https://, or remove the TLS settings.");
+        }
+
+        // Build() may run again on the builder that made this client, and it configures this
+        // same client. The transports are replaced together, and only once both exist, so that
+        // no later call can use one that was made from settings the caller has since changed.
+        SpiceFlightClient? flightClient = null;
+        SpiceHttpClient? httpClient = null;
+        string? flightRefusal = null;
+        string? httpRefusal = null;
+        try
+        {
+            if (tlsAskedFor && flightHasNoTls)
+            {
+                flightRefusal =
+                    $"TLS is asked for, but no Flight address was set, and the default '{FlightAddress}' does not use TLS. " +
+                    "Pass a grpc+tls:// or https:// address to WithFlightAddress, or remove the TLS settings.";
+            }
+            else
+            {
+                flightClient = new SpiceFlightClient(flightAddress, MaxRetries, AppId, ApiKey, UserAgent, useTls, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile, bearerAuth);
+            }
+
+            if (tlsAskedFor && httpHasNoTls)
+            {
+                // Creating the transport reads the certificate files, so that a file that cannot be
+                // read fails here, as it does for a client that uses the address.
+                new SpiceHttpClient(HttpAddress, ApiKey, UserAgent, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile).Dispose();
+                httpRefusal =
+                    $"TLS is asked for, but no HTTP address was set, and the default '{HttpAddress}' does not use TLS. " +
+                    "Pass an https:// address to WithHttpAddress, or remove the TLS settings.";
+            }
+            else
+            {
+                httpClient = new SpiceHttpClient(HttpAddress, ApiKey, UserAgent, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile);
+            }
+        }
+        catch
+        {
+            flightClient?.Dispose();
+            throw;
+        }
+
+        // The transports of an earlier Build() are let go, not disposed: a call that another
+        // thread started on one of them before this Build() still runs to its end.
+        FlightClient = flightClient;
+        HttpClient = httpClient;
+        _flightRefusal = flightRefusal;
+        _httpRefusal = httpRefusal;
     }
 
     /// <summary>
@@ -133,25 +226,34 @@ public class SpiceClient : IDisposable
     /// runtime and poll for completion, which requires the runtime to be running in
     /// distributed/scheduler mode.
     /// </remarks>
-    /// <returns>A task representing asynchronus operation, with a result of type <see cref="FlightClientRecordBatchStreamReader"/></returns>
+    /// <returns>
+    /// The result as a <see cref="QueryResultReader"/>: read it with <c>await foreach</c> or with
+    /// <see cref="QueryResultReader.ReadNextRecordBatchAsync"/>, and dispose it when done
+    /// </returns>
     /// <param name="sql">SQL to be executed against Spice</param>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
-    /// <exception cref="Spice.Errors.SpiceException">Spice exception</exception>
-    /// <exception cref="Grpc.Core.RpcException">gRPC exception</exception>
-    public Task<FlightClientRecordBatchStreamReader> SqlAsync(string sql)
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
+    /// throws it as well when the stream breaks before its end. <see cref="Spice.Errors.SpiceException.Status"/>
+    /// says why.
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">
+    /// Thrown by a read from the returned stream when the token passed to that read is cancelled
+    /// </exception>
+    public Task<QueryResultReader> SqlAsync(string sql)
     {
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (FlightClient == null) throw new InvalidOperationException("FlightClient not initialized");
+        if (FlightClient == null) throw new InvalidOperationException(_flightRefusal ?? "FlightClient not initialized");
 
         return FlightClient.SqlAsync(sql);
     }
 
     /// <summary>
-    /// Executes a parameterized SQL query synchronously using ADBC (Arrow Database Connectivity).
+    /// Executes a parameterized SQL query as a Flight SQL prepared statement and streams the results back.
     /// This is the recommended method for queries with user input to prevent SQL injection.
     /// Parameters should use positional placeholders ($1, $2, etc.) in the SQL query.
     ///
@@ -183,19 +285,45 @@ public class SpiceClient : IDisposable
     /// </remarks>
     /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
     /// <param name="parameters">The parameter values (can be plain values or Param instances)</param>
-    /// <returns>A task representing the asynchronous operation, with an IArrowArrayStream result</returns>
-    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
-    /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
-    public Task<IArrowArrayStream?> SqlWithParamsAsync(string sql, params object?[] parameters)
+    /// <returns>
+    /// The result as a <see cref="QueryResultReader"/>, the type <see cref="SqlAsync"/> returns:
+    /// read it with <c>await foreach</c> or with <see cref="QueryResultReader.ReadNextRecordBatchAsync"/>,
+    /// and dispose it when done, which also closes the prepared statement
+    /// </returns>
+    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty, when the parameter array itself is null, or when a parameter has a type that cannot be bound</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// </exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
+    /// throws it as well when the stream breaks before its end. <see cref="Spice.Errors.SpiceException.Status"/>
+    /// says why.
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">
+    /// Thrown by a read from the returned stream when the token passed to that read is cancelled
+    /// </exception>
+    public Task<QueryResultReader> SqlWithParamsAsync(string sql, params object?[] parameters)
     {
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (AdbcClient == null) throw new InvalidOperationException("AdbcClient not initialized");
+        if (FlightClient == null) throw new InvalidOperationException(_flightRefusal ?? "FlightClient not initialized");
+        if (string.IsNullOrEmpty(sql))
+        {
+            throw new ArgumentException("No SQL provided", nameof(sql));
+        }
 
-        return AdbcClient.SqlWithParamsAsync(sql, parameters);
+        // A bare null argument binds to the array itself, not to one null value.
+        if (parameters == null)
+        {
+            throw new ArgumentNullException(
+                nameof(parameters), "Pass a null value as (object?)null, or call SqlAsync for a query without parameters.");
+        }
+
+        var parameterBatch = parameters.Length > 0 ? ParameterBatch.CreateParameterBatch(parameters) : null;
+        return FlightClient.SqlWithParamsAsync(sql, parameterBatch);
     }
 
     /// <summary>
@@ -204,7 +332,11 @@ public class SpiceClient : IDisposable
     /// <param name="datasetName">The name of the dataset to refresh</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
     public Task RefreshDatasetAsync(string datasetName) => RefreshDatasetAsync(datasetName, null);
 
     /// <summary>
@@ -223,7 +355,11 @@ public class SpiceClient : IDisposable
     /// <param name="options">Overrides for this refresh, or null to use the dataset configuration</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
     public Task RefreshDatasetAsync(string datasetName, RefreshOptions? options)
     {
 #if NET8_0_OR_GREATER
@@ -231,7 +367,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (HttpClient == null) throw new InvalidOperationException("HttpClient not initialized");
+        if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
         return HttpClient.RefreshDatasetAsync(datasetName, options);
     }
@@ -258,7 +394,9 @@ public class SpiceClient : IDisposable
     /// </summary>
     /// <param name="cancellationToken">Token used to cancel the probe</param>
     /// <returns>A task that resolves to true when the runtime reports healthy, false otherwise</returns>
-    /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// </exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<bool> IsSpiceHealthyAsync(CancellationToken cancellationToken = default)
     {
@@ -267,7 +405,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (HttpClient == null) throw new InvalidOperationException("HttpClient not initialized");
+        if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
         return HttpClient.IsSpiceHealthyAsync(cancellationToken);
     }
@@ -283,7 +421,9 @@ public class SpiceClient : IDisposable
     /// </summary>
     /// <param name="cancellationToken">Token used to cancel the probe</param>
     /// <returns>A task that resolves to true when the runtime reports ready, false otherwise</returns>
-    /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// </exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<bool> IsSpiceReadyAsync(CancellationToken cancellationToken = default)
     {
@@ -292,7 +432,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (HttpClient == null) throw new InvalidOperationException("HttpClient not initialized");
+        if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
         return HttpClient.IsSpiceReadyAsync(cancellationToken);
     }
@@ -308,9 +448,15 @@ public class SpiceClient : IDisposable
     /// </remarks>
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>One entry per component, in the order the runtime reports them</returns>
-    /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
-    /// <exception cref="System.Text.Json.JsonException">Thrown when the response is not a list of components</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// </exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<IReadOnlyList<ConnectionDetails>> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -318,7 +464,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (HttpClient == null) throw new InvalidOperationException("HttpClient not initialized");
+        if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
         return HttpClient.GetRuntimeStatusAsync(cancellationToken);
     }
@@ -337,7 +483,12 @@ public class SpiceClient : IDisposable
     /// <returns>The matches, ordered by descending score</returns>
     /// <exception cref="System.ArgumentNullException">Thrown when request is null</exception>
     /// <exception cref="System.ArgumentException">Thrown when the search text is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<SearchResponse> SearchAsync(SearchRequest request, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -345,7 +496,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (HttpClient == null) throw new InvalidOperationException("HttpClient not initialized");
+        if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
         return HttpClient.SearchAsync(request, cancellationToken);
     }
@@ -373,8 +524,15 @@ public class SpiceClient : IDisposable
     /// </remarks>
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>The running queries, empty when none are running</returns>
-    /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// </exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<IReadOnlyList<ActiveQuery>> ListActiveQueriesAsync(CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -382,7 +540,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (HttpClient == null) throw new InvalidOperationException("HttpClient not initialized");
+        if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
         return HttpClient.ListActiveQueriesAsync(cancellationToken);
     }
@@ -402,8 +560,15 @@ public class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when queryId is null, empty, or not a valid UUID</exception>
-    /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// </exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task CancelActiveQueryAsync(string queryId, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -411,7 +576,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (HttpClient == null) throw new InvalidOperationException("HttpClient not initialized");
+        if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
         return HttpClient.CancelActiveQueryAsync(queryId, cancellationToken);
     }
@@ -436,7 +601,11 @@ public class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the submission</param>
     /// <returns>A handle for polling status and retrieving results</returns>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
-    /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// </exception>
+    /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<AsyncQuery> QueryAsync(string sql, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -444,7 +613,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (FlightClient == null) throw new InvalidOperationException("FlightClient not initialized");
+        if (FlightClient == null) throw new InvalidOperationException(_flightRefusal ?? "FlightClient not initialized");
 
         return FlightClient.QueryAsync(sql, null, cancellationToken);
     }
@@ -460,8 +629,11 @@ public class SpiceClient : IDisposable
     /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
     /// <param name="parameters">The parameter values</param>
     /// <returns>A handle for polling status and retrieving results</returns>
-    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
-    /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
+    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty, or when the parameter array itself is null</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// </exception>
+    /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
     public Task<AsyncQuery> QueryWithParamsAsync(string sql, params object?[] parameters)
     {
 #if NET8_0_OR_GREATER
@@ -469,7 +641,14 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (FlightClient == null) throw new InvalidOperationException("FlightClient not initialized");
+        if (FlightClient == null) throw new InvalidOperationException(_flightRefusal ?? "FlightClient not initialized");
+
+        // A bare null argument binds to the array itself, not to one null value.
+        if (parameters == null)
+        {
+            throw new ArgumentNullException(
+                nameof(parameters), "Pass a null value as (object?)null, or call QueryAsync for a query without parameters.");
+        }
 
         object? boundParameters = parameters.Length > 0 ? parameters : null;
         return FlightClient.QueryAsync(sql, boundParameters, CancellationToken.None);
@@ -500,7 +679,12 @@ public class SpiceClient : IDisposable
     /// <returns>The generated SQL alongside the rows it returned</returns>
     /// <exception cref="System.ArgumentNullException">Thrown when request is null</exception>
     /// <exception cref="System.ArgumentException">Thrown when the query text is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<NsqlResponse> NsqlAsync(NsqlRequest request, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -508,7 +692,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (HttpClient == null) throw new InvalidOperationException("HttpClient not initialized");
+        if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
         return HttpClient.NsqlAsync(request, cancellationToken);
     }
@@ -532,7 +716,12 @@ public class SpiceClient : IDisposable
     /// <returns>The generated SQL</returns>
     /// <exception cref="System.ArgumentNullException">Thrown when request is null</exception>
     /// <exception cref="System.ArgumentException">Thrown when the query text is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<string> NsqlGenerateSqlAsync(NsqlRequest request, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -540,7 +729,7 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (HttpClient == null) throw new InvalidOperationException("HttpClient not initialized");
+        if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
         return HttpClient.NsqlGenerateSqlAsync(request, cancellationToken);
     }
@@ -567,7 +756,6 @@ public class SpiceClient : IDisposable
         if (disposing)
         {
             FlightClient?.Dispose();
-            AdbcClient?.Dispose();
             HttpClient?.Dispose();
         }
 
