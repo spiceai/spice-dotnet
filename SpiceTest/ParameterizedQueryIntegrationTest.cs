@@ -74,9 +74,9 @@ public class ParameterizedQueryIntegrationTest
                 Assert.Ignore("Skipping test: Spice Cloud does not yet route all calls of a prepared statement to one runtime replica.");
                 return;
             }
-            if (ApiKey == null)
+            if (string.IsNullOrWhiteSpace(ApiKey))
             {
-                Assert.Ignore("Skipping test: SCP_SPICEAI_TPCH_API_KEY environment variable not set.");
+                Assert.Ignore("Skipping test: SCP_SPICEAI_TPCH_API_KEY environment variable not set or empty.");
                 return;
             }
             _spiceClient = new SpiceClientBuilder()
