@@ -122,7 +122,7 @@ public class NsqlTest
 
         Assert.Multiple(() =>
         {
-            Assert.That(response.SQL, Is.EqualTo("SELECT customer_id, ts FROM sales LIMIT 2"));
+            Assert.That(response.Sql, Is.EqualTo("SELECT customer_id, ts FROM sales LIMIT 2"));
             Assert.That(response.RowCount, Is.EqualTo(2));
             Assert.That(response.Data, Has.Count.EqualTo(2));
             Assert.That(response.Data[0]["customer_id"].GetString(), Is.EqualTo("12345"));
@@ -147,7 +147,7 @@ public class NsqlTest
         {
             Assert.That(response.RowCount, Is.EqualTo(0));
             Assert.That(response.Schema.Fields, Is.Not.Null.And.Empty);
-            Assert.That(response.SQL, Is.EqualTo("SELECT 1 WHERE false"));
+            Assert.That(response.Sql, Is.EqualTo("SELECT 1 WHERE false"));
         });
     }
 

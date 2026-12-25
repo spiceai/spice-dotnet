@@ -33,7 +33,7 @@ namespace Spice.Nsql;
 /// Spicepod to translate it; when exactly one is configured, <see cref="Model"/> may be left
 /// unset and the runtime selects it.
 /// </remarks>
-public class NsqlRequest
+public sealed class NsqlRequest
 {
     /// <summary>
     /// Creates an NSQL request.
@@ -87,7 +87,7 @@ public class NsqlRequest
 /// <summary>
 /// Describes one column of an <see cref="NsqlResponse"/>.
 /// </summary>
-public class NsqlField
+public sealed class NsqlField
 {
     /// <summary>
     /// The column name.
@@ -118,7 +118,7 @@ public class NsqlField
 /// <see cref="Fields"/> is empty when the generated query returned no rows - the runtime
 /// omits the schema body in that case.
 /// </remarks>
-public class NsqlSchema
+public sealed class NsqlSchema
 {
     /// <summary>
     /// The columns of the result, in order.
@@ -130,14 +130,14 @@ public class NsqlSchema
 /// <summary>
 /// The result of running a natural-language query via <see cref="SpiceClient.NsqlAsync"/>.
 /// </summary>
-public class NsqlResponse
+public sealed class NsqlResponse
 {
     /// <summary>
     /// The query the model generated. It is worth logging: a surprising result is usually a
     /// surprising query.
     /// </summary>
     [JsonPropertyName("sql")]
-    public string SQL { get; set; } = string.Empty;
+    public string Sql { get; set; } = string.Empty;
 
     /// <summary>
     /// The number of rows returned.

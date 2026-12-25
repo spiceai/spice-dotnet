@@ -33,7 +33,7 @@ namespace Spice.Search;
 /// dataset with an embedding column, and set <see cref="Keywords"/> to pre-filter the
 /// embedding column with a lexical search first, making the search hybrid.
 /// </remarks>
-public class SearchRequest
+public sealed class SearchRequest
 {
     /// <summary>
     /// Creates a search request.
@@ -98,7 +98,7 @@ public class SearchRequest
 /// when they are empty; they default to empty dictionaries so they can be read without a
 /// null check.
 /// </remarks>
-public class SearchMatch
+public sealed class SearchMatch
 {
     /// <summary>
     /// The dataset the match was found in.
@@ -145,7 +145,7 @@ public class SearchMatch
 /// <summary>
 /// The result of a search.
 /// </summary>
-public class SearchResponse
+public sealed class SearchResponse
 {
     /// <summary>
     /// Matches, ordered by descending score.

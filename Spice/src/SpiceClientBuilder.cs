@@ -26,7 +26,7 @@ using Spice.Config;
 
 namespace Spice;
 
-public class SpiceClientBuilder
+public sealed class SpiceClientBuilder
 {
     private readonly SpiceClient _spiceClient = new();
 

@@ -30,7 +30,7 @@ namespace Spice.Query;
 
 /// <summary>
 /// A handle to a query submitted for asynchronous execution via
-/// <see cref="SpiceClient.QueryAsync"/> or <see cref="SpiceClient.QueryWithParamsAsync"/>.
+/// <see cref="SpiceClient.QueryAsync"/> or <see cref="SpiceClient.QueryWithParamsAsync(string, object[])"/>.
 /// </summary>
 /// <remarks>
 /// Not safe for concurrent use from multiple threads.

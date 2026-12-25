@@ -39,6 +39,11 @@ jobs:
         env:
           SCP_SPICEAI_TPCH_API_KEY: ${{ secrets.SCP_SPICEAI_TPCH_API_KEY }}
         run: dotnet test --no-build --verbosity normal --configuration Release --framework ${{ matrix.dotnet-version == '8.0.x' && 'net8.0' || matrix.dotnet-version == '9.0.x' && 'net9.0' || 'net10.0' }}
+      # Packing validates the public API against the last release (see Spice/Spice.csproj).
+      # A change that breaks callers fails here unless Spice/CompatibilitySuppressions.xml lists it.
+      - name: Pack and check API compatibility
+        if: matrix.dotnet-version == '10.0.x'
+        run: dotnet pack Spice/Spice.csproj --no-build --configuration Release --output "$RUNNER_TEMP/package"
 
   build_and_test_windows_mac:
     name: Build and test ${{matrix.os}} - .NET ${{matrix.dotnet-version}}

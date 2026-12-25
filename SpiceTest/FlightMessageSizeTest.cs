@@ -64,9 +64,9 @@ public class FlightMessageSizeTest
             .WithMaxRetries(0)
             .Build();
 
-        var reader = await client.SqlAsync("SELECT * FROM wide");
+        using var results = await client.SqlAsync("SELECT * FROM wide");
         long rows = 0;
-        await foreach (var batch in reader)
+        while (await results.ReadNextRecordBatchAsync() is { } batch)
         {
             rows += batch.Length;
         }

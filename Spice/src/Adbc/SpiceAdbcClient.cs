@@ -207,16 +207,22 @@ internal sealed class SpiceAdbcClient : IDisposable
     /// </summary>
     /// <param name="sql">SQL query with positional placeholders ($1, $2, etc.)</param>
     /// <param name="parameters">The parameter values (can be plain values or Param instances)</param>
+    /// <param name="cancellationToken">
+    /// Checked before each step the driver runs (prepare, then execute) and while waiting to
+    /// retry. The driver's calls block and cannot be interrupted here once they have started,
+    /// so a step that has started runs to its end.
+    /// </param>
     /// <returns>An ArrowArrayStream with the query results</returns>
-    public Task<IArrowArrayStream?> SqlWithParamsAsync(string sql, params object?[] parameters)
+    public Task<IArrowArrayStream> SqlWithParamsAsync(string sql, object?[] parameters, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(sql))
         {
             throw new ArgumentException("No SQL provided", nameof(sql));
         }
 
-        return _retryPolicy.ExecuteAsync(() =>
+        return _retryPolicy.ExecuteAsync(attemptToken =>
         {
+            attemptToken.ThrowIfCancellationRequested();
             InitializeIfNeeded();
 
             var statement = _connection!.CreateStatement();
@@ -235,11 +241,14 @@ internal sealed class SpiceAdbcClient : IDisposable
                 }
 
                 // Execute the query
+                attemptToken.ThrowIfCancellationRequested();
                 var result = statement.ExecuteQuery();
+                var stream = result.Stream
+                    ?? throw new InvalidOperationException("The ADBC driver returned no result stream for the query.");
 
                 // Wrap the stream to keep the statement alive for the stream's lifetime
-                var wrappedStream = new StatementBoundArrowArrayStream(result.Stream!, statement);
-                return Task.FromResult<IArrowArrayStream?>(wrappedStream);
+                var wrappedStream = new StatementBoundArrowArrayStream(stream, statement);
+                return Task.FromResult<IArrowArrayStream>(wrappedStream);
             }
             catch
             {
@@ -247,7 +256,7 @@ internal sealed class SpiceAdbcClient : IDisposable
                 statement.Dispose();
                 throw;
             }
-        });
+        }, cancellationToken);
     }
 
     /// <summary>
