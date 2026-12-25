@@ -53,6 +53,12 @@ internal class SpiceFlightClient : IDisposable
     /// </summary>
     internal const int MaxReceiveMessageSize = 100 * 1024 * 1024;
 
+    /// <summary>
+    /// How long the SDK waits for the runtime to close a prepared statement. Closing is a courtesy
+    /// to the runtime, so a runtime that does not answer must not hold a call open for ever.
+    /// </summary>
+    internal static readonly TimeSpan CloseStatementTimeout = TimeSpan.FromSeconds(30);
+
     private static GrpcChannelOptions GetGrpcChannelOptions(string? appId, string? apiKey, string? userAgent, bool useTls, string? tlsClientCertFile = null, string? tlsClientKeyFile = null, string? tlsRootCertFile = null, bool bearerAuth = false)
     {
         var options = new GrpcChannelOptions { MaxReceiveMessageSize = MaxReceiveMessageSize };
@@ -355,33 +361,27 @@ internal class SpiceFlightClient : IDisposable
                 // The stream owns this source: cancelling it is how a read that is waiting for
                 // the next batch gets cancelled.
                 var callCancellation = new CancellationTokenSource();
-                var call = _flightClient.GetStream(
-                    flightInfo.Endpoints[0].Ticket, new Metadata(), null, callCancellation.Token);
+                FlightRecordBatchStreamingCall? call = null;
                 try
                 {
+                    call = _flightClient.GetStream(
+                        flightInfo.Endpoints[0].Ticket, new Metadata(), null, callCancellation.Token);
                     var schema = await call.ResponseStream.Schema.ConfigureAwait(false);
                     var statement = handle;
                     return (IArrowArrayStream?)new PreparedStatementStream(
-                        call, callCancellation, schema, () => ClosePreparedStatementAsync(statement));
+                        call, callCancellation, schema, () => ClosePreparedStatementInBackground(statement));
                 }
                 catch
                 {
-                    call.Dispose();
+                    call?.Dispose();
                     callCancellation.Dispose();
                     throw;
                 }
             }
             catch
             {
-                try
-                {
-                    await ClosePreparedStatementAsync(handle).ConfigureAwait(false);
-                }
-                catch (Exception closeFailure) when (closeFailure is SpiceException or OperationCanceledException)
-                {
-                    // The failure that brought us here is the one worth reporting.
-                }
-
+                // The failure that brought us here is the one to report, and at once.
+                ClosePreparedStatementInBackground(handle);
                 throw;
             }
         }).ConfigureAwait(false);
@@ -445,14 +445,31 @@ internal class SpiceFlightClient : IDisposable
         return current;
     }
 
-    private async Task ClosePreparedStatementAsync(ByteString handle)
+    /// <summary>
+    /// Asks the runtime to close a prepared statement, without waiting for the answer. Closing
+    /// is a courtesy: the runtime drops the statement with the session anyway. A failure here
+    /// must hide neither the result the caller already has nor the error that is on its way,
+    /// and the call is bounded by <see cref="CloseStatementTimeout"/>.
+    /// </summary>
+    private void ClosePreparedStatementInBackground(ByteString handle)
     {
-        var action = new FlightAction(
-            FlightSqlMessages.ClosePreparedStatementAction, FlightSqlMessages.ClosePreparedStatementRequest(handle));
-        using var call = _flightClient.DoAction(action);
-        while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+        _ = Task.Run(async () =>
         {
-        }
+            try
+            {
+                var action = new FlightAction(
+                    FlightSqlMessages.ClosePreparedStatementAction,
+                    FlightSqlMessages.ClosePreparedStatementRequest(handle));
+                using var call = _flightClient.DoAction(
+                    action, new Metadata(), DateTime.UtcNow.Add(CloseStatementTimeout));
+                while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+                {
+                }
+            }
+            catch (Exception)
+            {
+            }
+        });
     }
 
     /// <summary>

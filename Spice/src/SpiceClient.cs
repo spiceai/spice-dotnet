@@ -185,7 +185,7 @@ public class SpiceClient : IDisposable
     /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
     /// <param name="parameters">The parameter values (can be plain values or Param instances)</param>
     /// <returns>A task representing the asynchronous operation, with an IArrowArrayStream result</returns>
-    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty, or a parameter has a type that cannot be bound</exception>
+    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty, when the parameter array itself is null, or when a parameter has a type that cannot be bound</exception>
     /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
@@ -210,6 +210,13 @@ public class SpiceClient : IDisposable
         if (string.IsNullOrEmpty(sql))
         {
             throw new ArgumentException("No SQL provided", nameof(sql));
+        }
+
+        // A bare null argument binds to the array itself, not to one null value.
+        if (parameters == null)
+        {
+            throw new ArgumentNullException(
+                nameof(parameters), "Pass a null value as (object?)null, or call SqlAsync for a query without parameters.");
         }
 
 #if !NET8_0_OR_GREATER

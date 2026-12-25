@@ -38,16 +38,16 @@ internal sealed class PreparedStatementStream : IArrowArrayStream
 {
     private readonly FlightRecordBatchStreamingCall _call;
     private readonly CancellationTokenSource _callCancellation;
-    private readonly Func<Task> _closeStatement;
+    private readonly Action _closeStatement;
     private bool _disposed;
 
     /// <param name="call">The call that streams the result</param>
     /// <param name="callCancellation">The source of the token the call was started with</param>
     /// <param name="schema">The schema of the result</param>
-    /// <param name="closeStatement">Closes the prepared statement on the server</param>
+    /// <param name="closeStatement">Starts closing the prepared statement on the server, and does not wait for it</param>
     internal PreparedStatementStream(
         FlightRecordBatchStreamingCall call, CancellationTokenSource callCancellation, Schema schema,
-        Func<Task> closeStatement)
+        Action closeStatement)
     {
         _call = call;
         _callCancellation = callCancellation;
@@ -68,8 +68,7 @@ internal sealed class PreparedStatementStream : IArrowArrayStream
 
         // The Flight reader does not watch the token while it waits for the next batch, so a
         // cancelled token ends the read by cancelling the call.
-        using var registration = cancellationToken.Register(
-            static source => ((CancellationTokenSource)source!).Cancel(), _callCancellation);
+        using var registration = cancellationToken.Register(CancelCall, _callCancellation);
         try
         {
             return await _call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false)
@@ -84,6 +83,22 @@ internal sealed class PreparedStatementStream : IArrowArrayStream
         }
     }
 
+    /// <summary>
+    /// Cancels the call when the token of a read is cancelled. The token can fire after the
+    /// stream was disposed on another thread, while the read's registration is still in place:
+    /// the call is over by then, and the callback must not throw into whoever cancelled.
+    /// </summary>
+    internal static void CancelCall(object? callCancellation)
+    {
+        try
+        {
+            ((CancellationTokenSource)callCancellation!).Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -91,18 +106,6 @@ internal sealed class PreparedStatementStream : IArrowArrayStream
 
         _call.Dispose();
         _callCancellation.Dispose();
-
-        // Closing the statement is a courtesy to the server. A failure here must not hide the
-        // result the caller already has, and the server drops the statement with the session.
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await _closeStatement().ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-            }
-        });
+        _closeStatement();
     }
 }

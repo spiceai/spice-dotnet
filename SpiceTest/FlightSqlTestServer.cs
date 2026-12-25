@@ -87,6 +87,9 @@ internal static class FlightSqlTestServer
         /// <summary>Answer GetFlightInfo without an endpoint.</summary>
         public bool NoEndpoints { get; init; }
 
+        /// <summary>Never answer ClosePreparedStatement: keep the call open until the client goes away.</summary>
+        public bool HoldClose { get; init; }
+
         public ConcurrentQueue<Call> Calls { get; } = new();
         public ConcurrentQueue<string> Queries { get; } = new();
         public ConcurrentQueue<string> ExecutedHandles { get; } = new();
@@ -320,6 +323,17 @@ internal static class FlightSqlTestServer
                     break;
                 case "ClosePreparedStatement":
                     _state.ClosedHandles.Enqueue(ReadHandle(request.Body, "ActionClosePreparedStatementRequest"));
+                    if (_state.HoldClose)
+                    {
+                        try
+                        {
+                            await Task.Delay(Timeout.Infinite, context.CancellationToken).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                        }
+                    }
+
                     break;
                 default:
                     throw new RpcException(new Status(StatusCode.Unimplemented, $"no handler for action {request.Type}"));

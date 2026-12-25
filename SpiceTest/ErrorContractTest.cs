@@ -225,6 +225,75 @@ public class ErrorContractTest
         });
     }
 
+    // Disposing the stream on one thread while a read waits on another leaves the read's
+    // registration in place for a moment. A token cancelled in that moment must not throw.
+    [Test]
+    public async Task SqlWithParamsAsync_DisposedWhileAReadIsWaiting_ThenCancelled_DoesNotThrowIntoTheCanceller()
+    {
+        var state = new ServerState { HoldAfterFirstBatch = true };
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            using var cancellation = new CancellationTokenSource();
+            var stream = await client.SqlWithParamsAsync("SELECT $1", 7L);
+            using (await stream!.ReadNextRecordBatchAsync(cancellation.Token))
+            {
+            }
+
+            var waiting = stream.ReadNextRecordBatchAsync(cancellation.Token).AsTask();
+            stream.Dispose();
+            Assert.DoesNotThrow(cancellation.Cancel, $"attempt {attempt}");
+            Assert.That(async () => await waiting, Throws.Exception, $"attempt {attempt}");
+        }
+    }
+
+    [Test]
+    public void TheCancelCallback_DoesNotThrow_OnceTheCallIsDisposed()
+    {
+        var callCancellation = new CancellationTokenSource();
+        callCancellation.Dispose();
+
+        Assert.DoesNotThrow(() => Spice.Flight.PreparedStatementStream.CancelCall(callCancellation));
+    }
+
+    // Closing a prepared statement is a courtesy. A runtime that never answers the close must
+    // not hold back the error of the query, and the close must end on its own.
+    [Test]
+    public async Task ARuntimeThatNeverAnswersTheClose_DoesNotHoldBackTheError()
+    {
+        var state = new ServerState { HoldClose = true };
+        state.Failures[GetFlightInfoRpc] = new Status(StatusCode.InvalidArgument, "bad query");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        // A TimeoutException here means the query waited for the close.
+        var thrown = Assert.CatchAsync(async () =>
+            await client.SqlWithParamsAsync("SELECT $1", 1L).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.That(thrown, Is.InstanceOf<SpiceException>());
+        AssertCarries((SpiceException)thrown!, SpiceStatus.InvalidArgument, StatusCode.InvalidArgument, "bad query");
+    }
+
+    [Test]
+    public void TheCloseOfAPreparedStatement_IsBounded()
+    {
+        Assert.That(Spice.Flight.SpiceFlightClient.CloseStatementTimeout, Is.GreaterThan(TimeSpan.Zero));
+        Assert.That(Spice.Flight.SpiceFlightClient.CloseStatementTimeout, Is.LessThanOrEqualTo(TimeSpan.FromMinutes(1)));
+    }
+
+    [Test]
+    public async Task SqlWithParamsAsync_WithANullParameterArray_ThrowsArgumentNull()
+    {
+        var state = new ServerState();
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        Assert.That(() => client.SqlWithParamsAsync("SELECT $1", null!), Throws.ArgumentNullException);
+        Assert.That(state.Calls, Is.Empty);
+    }
+
     [Test]
     public async Task SqlAsync_ReadWithACancelledToken_ThrowsOperationCanceled()
     {
