@@ -131,32 +131,16 @@ internal class SpiceHttpClient : ISpiceHttpClient
     }
 
     /// <summary>
-    /// Runs the query against the HTTP endpoint (for future use).
-    /// </summary>
-    /// <param name="sql">SQL to be executed against Spice</param>
-    /// <returns>A task representing asynchronous operation</returns>
-    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
-    public Task<string> QueryAsync(string sql)
-    {
-#if NET8_0_OR_GREATER
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ArgumentException.ThrowIfNullOrWhiteSpace(sql);
-#else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
-        ThrowHelper.ThrowIfNullOrWhiteSpace(sql, nameof(sql));
-#endif
-        throw new NotImplementedException("HTTP query endpoint not yet implemented");
-    }
-
-    /// <summary>
     /// Refreshes a dataset in the Spice runtime.
     /// </summary>
     /// <param name="datasetName">The name of the dataset to refresh</param>
+    /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
     /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
-    public Task RefreshDatasetAsync(string datasetName) => RefreshDatasetAsync(datasetName, null);
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    public Task RefreshDatasetAsync(string datasetName, CancellationToken cancellationToken = default) =>
+        RefreshDatasetAsync(datasetName, null, cancellationToken);
 
     /// <summary>
     /// Refreshes a dataset in the Spice runtime, overriding the dataset's configured
@@ -164,6 +148,7 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// </summary>
     /// <param name="datasetName">The name of the dataset to refresh</param>
     /// <param name="options">Overrides for this refresh, or null to use the dataset configuration</param>
+    /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <remarks>
     /// The name is sent as one escaped path segment, so it always names the dataset it spells.
@@ -171,7 +156,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty, is "." or "..",
     /// contains '/', '\' or '%', or is not valid UTF-16 (a name that could reach another route)</exception>
     /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
-    public async Task RefreshDatasetAsync(string datasetName, RefreshOptions? options)
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    public async Task RefreshDatasetAsync(string datasetName, RefreshOptions? options, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -183,7 +169,7 @@ internal class SpiceHttpClient : ISpiceHttpClient
 
         var url = $"{_httpAddress}/v1/datasets/{DatasetPathSegment(datasetName)}/acceleration/refresh";
         using var content = new StringContent(options?.ToJson() ?? "{}", Encoding.UTF8, "application/json");
-        var response = await _httpClient.PostAsync(url, content).ConfigureAwait(false);
+        using var response = await _httpClient.PostAsync(url, content, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
     }
 

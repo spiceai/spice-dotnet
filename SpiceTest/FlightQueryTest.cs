@@ -70,7 +70,7 @@ public class FlightQueryTest
     [Test]
     public async Task TestTpchQ1()
     {
-        var result = await _spiceClient.SqlAsync(
+        using var result = await _spiceClient.SqlAsync(
             """
             SELECT
                 l_returnflag,
@@ -95,15 +95,13 @@ public class FlightQueryTest
                 l_linestatus
             """);
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         var hasData = false;
         var validReturnFlags = new HashSet<string> { "A", "N", "R" };
         var validLineStatuses = new HashSet<string> { "F", "O" };
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(10));
 
@@ -150,7 +148,7 @@ public class FlightQueryTest
     [Test]
     public async Task TestTpchQ2()
     {
-        var result = await _spiceClient.SqlAsync(
+        using var result = await _spiceClient.SqlAsync(
             """
             SELECT
                 s.s_acctbal,
@@ -193,13 +191,11 @@ public class FlightQueryTest
             LIMIT 100
             """);
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         double? prevAcctBal = null;
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(8));
 
@@ -233,7 +229,7 @@ public class FlightQueryTest
     [Test]
     public async Task TestTpchQ3()
     {
-        var result = await _spiceClient.SqlAsync(
+        using var result = await _spiceClient.SqlAsync(
             """
             SELECT
                 l_orderkey,
@@ -260,13 +256,11 @@ public class FlightQueryTest
             LIMIT 10
             """);
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         double? prevRevenue = null;
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(4));
 
@@ -307,7 +301,7 @@ public class FlightQueryTest
     [Test]
     public async Task TestTpchQ4()
     {
-        var result = await _spiceClient.SqlAsync(
+        using var result = await _spiceClient.SqlAsync(
             """
             SELECT
                 o_orderpriority,
@@ -332,15 +326,13 @@ public class FlightQueryTest
                 o_orderpriority
             """);
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         var hasData = false;
         var validPriorities = new HashSet<string> { "1-URGENT", "2-HIGH", "3-MEDIUM", "4-NOT SPECIFIED", "5-LOW" };
         var seenPriorities = new HashSet<string>();
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(2));
 
@@ -373,7 +365,7 @@ public class FlightQueryTest
     [Test]
     public async Task TestTpchQ5()
     {
-        var result = await _spiceClient.SqlAsync(
+        using var result = await _spiceClient.SqlAsync(
             """
             SELECT
                 n_name,
@@ -401,16 +393,14 @@ public class FlightQueryTest
                 revenue desc
             """);
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         var hasData = false;
         var asianNations = new HashSet<string> { "INDIA", "INDONESIA", "JAPAN", "CHINA", "VIETNAM" };
         var seenNations = new HashSet<string>();
         double? prevRevenue = null;
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(2));
 
@@ -450,7 +440,7 @@ public class FlightQueryTest
     public async Task TestTpchQ6()
     {
         // TPC-H Q6: Forecasting Revenue Change Query
-        var result = await _spiceClient.SqlAsync(@"
+        using var result = await _spiceClient.SqlAsync(@"
             SELECT SUM(l_extendedprice * l_discount) AS revenue
             FROM tpch.lineitem
             WHERE l_shipdate >= DATE '1994-01-01'
@@ -458,13 +448,11 @@ public class FlightQueryTest
               AND l_discount BETWEEN 0.05 AND 0.07
               AND l_quantity < 24");
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         var hasData = false;
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(1));
 
@@ -488,7 +476,7 @@ public class FlightQueryTest
     public async Task TestTpchQ7()
     {
         // TPC-H Q7: Volume Shipping Query
-        var result = await _spiceClient.SqlAsync(@"
+        using var result = await _spiceClient.SqlAsync(@"
             SELECT supp_nation, cust_nation, l_year, SUM(volume) AS revenue
             FROM (
                 SELECT n1.n_name AS supp_nation,
@@ -508,13 +496,11 @@ public class FlightQueryTest
             GROUP BY supp_nation, cust_nation, l_year
             ORDER BY supp_nation, cust_nation, l_year");
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         var hasData = false;
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(4));
 
@@ -554,7 +540,7 @@ public class FlightQueryTest
     public async Task TestTpchQ8()
     {
         // TPC-H Q8: National Market Share Query
-        var result = await _spiceClient.SqlAsync(@"
+        using var result = await _spiceClient.SqlAsync(@"
             SELECT o_year,
                    SUM(CASE WHEN nation = 'BRAZIL' THEN volume ELSE 0 END) / SUM(volume) AS mkt_share
             FROM (
@@ -576,13 +562,11 @@ public class FlightQueryTest
             GROUP BY o_year
             ORDER BY o_year");
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         var hasData = false;
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(2));
 
@@ -613,7 +597,7 @@ public class FlightQueryTest
     public async Task TestTpchQ9()
     {
         // TPC-H Q9: Product Type Profit Measure Query
-        var result = await _spiceClient.SqlAsync(@"
+        using var result = await _spiceClient.SqlAsync(@"
             SELECT nation, o_year, SUM(amount) AS sum_profit
             FROM (
                 SELECT n_name AS nation,
@@ -632,14 +616,12 @@ public class FlightQueryTest
             ORDER BY nation, o_year DESC
             LIMIT 20");
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         var hasData = false;
         var prevNation = "";
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(3));
 
@@ -681,7 +663,7 @@ public class FlightQueryTest
     public async Task TestTpchQ10()
     {
         // TPC-H Q10: Returned Item Reporting Query
-        var result = await _spiceClient.SqlAsync(@"
+        using var result = await _spiceClient.SqlAsync(@"
             SELECT c_custkey, c_name, SUM(l_extendedprice * (1 - l_discount)) AS revenue,
                    c_acctbal, n_name, c_address, c_phone, c_comment
             FROM tpch.customer, tpch.orders, tpch.lineitem, tpch.nation
@@ -695,14 +677,12 @@ public class FlightQueryTest
             ORDER BY revenue DESC
             LIMIT 20");
 
-        var enumerator = result.GetAsyncEnumerator();
         var totalRows = 0;
         var hasData = false;
         var prevRevenue = double.MaxValue;
 
-        while (await enumerator.MoveNextAsync())
+        while (await result.ReadNextRecordBatchAsync() is { } batch)
         {
-            var batch = enumerator.Current;
             totalRows += batch.Length;
             Assert.That(batch.ColumnCount, Is.EqualTo(8));
 

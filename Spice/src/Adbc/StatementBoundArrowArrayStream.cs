@@ -74,6 +74,7 @@ internal sealed class StatementBoundArrowArrayStream : IArrowArrayStream
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
+        cancellationToken.ThrowIfCancellationRequested();
         return _innerStream.ReadNextRecordBatchAsync(cancellationToken);
     }
 

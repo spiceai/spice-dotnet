@@ -26,7 +26,7 @@ namespace Spice.Status;
 /// One of the runtime's network-facing components — <c>http</c>, <c>flight</c>, <c>metrics</c>, or
 /// <c>opentelemetry</c> — with the address it listens on and its current state.
 /// </summary>
-public class ConnectionDetails
+public sealed class ConnectionDetails
 {
     /// <summary>
     /// The component's name, such as <c>"http"</c> or <c>"flight"</c>.

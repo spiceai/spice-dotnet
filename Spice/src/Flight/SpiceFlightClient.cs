@@ -25,6 +25,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Apache.Arrow.Flight;
 using Apache.Arrow.Flight.Client;
+using Apache.Arrow.Ipc;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Polly.Retry;
@@ -270,27 +271,75 @@ internal class SpiceFlightClient : IDisposable
         };
     }
 
-    internal async Task<FlightClientRecordBatchStreamReader> SqlAsync(string sql)
+    /// <summary>
+    /// Plans sql with <c>GetFlightInfo</c>, opens the <c>DoGet</c> call for its results, and
+    /// returns them as a stream once the runtime has sent the result schema.
+    /// </summary>
+    /// <param name="sql">The SQL to run</param>
+    /// <param name="cancellationToken">
+    /// Cancels opening the query: planning, the retries between attempts, and the wait for the
+    /// schema. It does not govern the returned stream, which is cancelled by the token passed to
+    /// each read or by disposing it.
+    /// </param>
+    internal async Task<IArrowArrayStream> SqlAsync(string sql, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(sql))
         {
-            throw new ArgumentException("No SQL provided");
+            throw new ArgumentException("No SQL provided", nameof(sql));
         }
 
-        return await _retryPolicy.ExecuteAsync(async () =>
-        {
-            var descriptor = FlightDescriptor.CreateCommandDescriptor(sql);
-            var flightInfo = await _flightClient.GetInfo(descriptor);
+        cancellationToken.ThrowIfCancellationRequested();
 
-            var endpoints = flightInfo.Endpoints;
-            if (endpoints.Count == 0)
+        // The DoGet call outlives this method, so it gets a token of its own rather than the
+        // caller's. The caller's token is tied to it only while the query is being opened.
+        var callCancellation = new CancellationTokenSource();
+        FlightRecordBatchStreamingCall? call = null;
+        var handedOff = false;
+        try
+        {
+            FlightArrowArrayStream stream;
+            using (cancellationToken.Register(static state => ((CancellationTokenSource)state!).Cancel(), callCancellation))
             {
-                throw new InvalidOperationException("Failed to get endpoint from flight info");
+                // Retries cover planning and opening the call. A failure the runtime reports once
+                // the call is open, such as a query that fails to execute, is not retried.
+                call = await _retryPolicy.ExecuteAsync(async attemptToken =>
+                {
+                    var descriptor = FlightDescriptor.CreateCommandDescriptor(sql);
+                    var flightInfo = await _flightClient.GetInfo(descriptor, null, null, attemptToken).ConfigureAwait(false);
+
+                    var endpoints = flightInfo.Endpoints;
+                    if (endpoints.Count == 0)
+                    {
+                        throw new InvalidOperationException("Failed to get endpoint from flight info");
+                    }
+
+                    return _flightClient.GetStream(endpoints[0].Ticket, null, null, callCancellation.Token);
+                }, cancellationToken).ConfigureAwait(false);
+
+                stream = await FlightArrowArrayStream.OpenAsync(call, callCancellation).ConfigureAwait(false);
             }
 
-            var stream = _flightClient.GetStream(endpoints[0].Ticket);
-            return stream.ResponseStream;
-        });
+            // A token cancelled just as the schema arrived has already cancelled the call.
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // The stream owns the call and its token source from here on.
+            handedOff = true;
+            return stream;
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
+        {
+            // gRPC reports a call that its token cancelled as RpcException. Every method of the
+            // client reports cancellation the same way, as OperationCanceledException.
+            throw new OperationCanceledException("The query was cancelled before it returned results.", ex, cancellationToken);
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                call?.Dispose();
+                callCancellation.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -331,16 +380,27 @@ internal class SpiceFlightClient : IDisposable
         var body = JsonSerializer.SerializeToUtf8Bytes(request);
         var action = new FlightAction(actionType, body);
 
-        using var call = _flightClient.DoAction(action, new Metadata(), null, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        using var buffer = new MemoryStream();
-        while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
+        try
         {
-            var chunk = call.ResponseStream.Current.Body.ToByteArray();
-            buffer.Write(chunk, 0, chunk.Length);
-        }
+            using var call = _flightClient.DoAction(action, new Metadata(), null, cancellationToken);
 
-        return buffer.ToArray();
+            using var buffer = new MemoryStream();
+            while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
+            {
+                var chunk = call.ResponseStream.Current.Body.ToByteArray();
+                buffer.Write(chunk, 0, chunk.Length);
+            }
+
+            return buffer.ToArray();
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
+        {
+            // gRPC reports a call that its token cancelled as RpcException. Every method of the
+            // client reports cancellation the same way, as OperationCanceledException.
+            throw new OperationCanceledException("The request was cancelled.", ex, cancellationToken);
+        }
     }
 
     private bool _disposed;
