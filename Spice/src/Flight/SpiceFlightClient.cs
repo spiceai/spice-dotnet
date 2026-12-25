@@ -56,9 +56,12 @@ internal class SpiceFlightClient : IDisposable
     private static GrpcChannelOptions GetGrpcChannelOptions(string? appId, string? apiKey, string? userAgent, bool useTls, string? tlsClientCertFile = null, string? tlsClientKeyFile = null, string? tlsRootCertFile = null, bool bearerAuth = false)
     {
         var options = new GrpcChannelOptions { MaxReceiveMessageSize = MaxReceiveMessageSize };
+        var sdkUserAgent = UserAgentHelper.BuildUserAgent(userAgent);
 
         if (apiKey == null || (appId == null && !bearerAuth))
         {
+            HttpMessageHandler? transport = null;
+
             // For non-authenticated connections, set credentials based on TLS preference
             if (!useTls)
             {
@@ -92,9 +95,30 @@ internal class SpiceFlightClient : IDisposable
                         return chain.Build(new X509Certificate2(cert));
                     };
                 }
-                options.HttpHandler = handler;
+                transport = handler;
             }
 #endif
+
+            // Where the SDK configures no transport, use the one the gRPC client would create
+            // itself, so that the user agent handler can sit on top of it.
+#if NET8_0_OR_GREATER
+            transport ??= new SocketsHttpHandler { EnableMultipleHttp2Connections = true };
+#else
+            // .NET Framework has no HTTP/2 in HttpClientHandler: the gRPC client keeps choosing
+            // the transport there, as before.
+            if (!System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription
+                    .StartsWith(".NET Framework", StringComparison.Ordinal))
+            {
+                transport = new HttpClientHandler();
+            }
+#endif
+            if (transport != null)
+            {
+                // The channel owns this handler: it is disposed with the channel.
+                options.HttpHandler = new UserAgentHandler(sdkUserAgent, transport);
+                options.DisposeHttpClient = true;
+            }
+
             return options;
         }
 
@@ -138,7 +162,7 @@ internal class SpiceFlightClient : IDisposable
             messageHandler = new HttpClientHandler();
         }
         
-        options.HttpClient = new HttpClient(messageHandler)
+        options.HttpClient = new HttpClient(new UserAgentHandler(sdkUserAgent, messageHandler))
         {
             DefaultRequestHeaders =
             {
@@ -147,9 +171,6 @@ internal class SpiceFlightClient : IDisposable
                     : AuthHeaderBuilder.BasicAuth(appId!, apiKey)
             }
         };
-
-        // Add user agent header using common helper
-        options.HttpClient.DefaultRequestHeaders.Add("User-Agent", UserAgentHelper.BuildUserAgent(userAgent));
 
         return options;
     }

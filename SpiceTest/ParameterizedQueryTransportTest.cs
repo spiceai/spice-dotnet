@@ -43,6 +43,14 @@ public class ParameterizedQueryTransportTest
     private static readonly string[] ExpectedParameterNames = { "$1", "$2", "$3" };
     private static readonly string[] ExpectedUpdatedHandles = { UpdatedHandle };
     private static readonly byte[] LargeBinaryValue = { 1, 2, 3 };
+    private static readonly string[] ExpectedPlainQueryCalls = { GetFlightInfoRpc, DoGetRpc };
+
+    /// <summary>
+    /// The runtime tells clients apart by the first product of the user agent, which must be
+    /// the SDK's: name, version, then the system in parentheses. The gRPC client's follows.
+    /// </summary>
+    private const string SdkUserAgentFirst = @"^spice-dotnet/\d+\.\d+\.\d+\.\d+ \([^)]+\) grpc-dotnet/\d";
+
     private static readonly string[] ExpectedCalls =
     {
         CreatePreparedStatement, DoPutRpc, GetFlightInfoRpc, DoGetRpc, ClosePreparedStatement,
@@ -149,7 +157,7 @@ public class ParameterizedQueryTransportTest
     }
 
     [Test]
-    public async Task EveryCall_CarriesTheBearerKey()
+    public async Task EveryCall_CarriesTheBearerKeyAndTheUserAgent()
     {
         var state = new ServerState();
         await using var app = await StartServerAsync(state);
@@ -170,7 +178,84 @@ public class ParameterizedQueryTransportTest
         {
             Assert.That(calls.Select(c => c.Rpc), Is.EquivalentTo(ExpectedCalls));
             Assert.That(calls.Select(c => c.Authorization), Has.All.EqualTo("Bearer plain-test-key"));
+            Assert.That(calls.Select(c => c.UserAgent), Has.All.Matches(SdkUserAgentFirst));
         });
+    }
+
+    [Test]
+    public async Task WithoutAKey_EveryCallCarriesTheUserAgent()
+    {
+        var state = new ServerState();
+        await using var app = await StartServerAsync(state);
+        using var client = new SpiceClientBuilder()
+            .WithFlightAddress(FlightAddress(app))
+            .WithMaxRetries(0)
+            .Build();
+
+        using (var stream = await client.SqlWithParamsAsync("SELECT $1", 1L))
+        using (await stream!.ReadNextRecordBatchAsync())
+        {
+        }
+
+        using (var reader = await client.SqlAsync("SELECT 1"))
+        {
+            Assert.That(await reader.MoveNext(CancellationToken.None), Is.True);
+        }
+
+        await WaitForAsync(() => state.Calls.Any(c => c.Rpc == ClosePreparedStatement));
+        var calls = state.Calls.ToArray();
+        Assert.Multiple(() =>
+        {
+            Assert.That(calls, Has.Length.EqualTo(ExpectedCalls.Length + 2));
+            Assert.That(calls.Select(c => c.Authorization), Has.All.Null);
+            Assert.That(calls.Select(c => c.UserAgent), Has.All.Matches(SdkUserAgentFirst));
+        });
+    }
+
+    [Test]
+    public async Task SqlAsync_CarriesTheBearerKeyAndTheUserAgent()
+    {
+        var state = new ServerState { Result = ResultKind.Fixed };
+        await using var app = await StartServerAsync(state);
+        using var client = new SpiceClientBuilder()
+            .WithFlightAddress(FlightAddress(app))
+            .WithApiKey("plain-test-key")
+            .WithMaxRetries(0)
+            .Build();
+
+        using (var reader = await client.SqlAsync("SELECT 1"))
+        {
+            Assert.That(await reader.MoveNext(CancellationToken.None), Is.True);
+        }
+
+        var calls = state.Calls.ToArray();
+        Assert.Multiple(() =>
+        {
+            Assert.That(calls.Select(c => c.Rpc), Is.EqualTo(ExpectedPlainQueryCalls));
+            Assert.That(calls.Select(c => c.Authorization), Has.All.EqualTo("Bearer plain-test-key"));
+            Assert.That(calls.Select(c => c.UserAgent), Has.All.Matches(SdkUserAgentFirst));
+        });
+    }
+
+    [Test]
+    public async Task ACustomUserAgent_ComesBeforeTheSdkUserAgent()
+    {
+        var state = new ServerState { Result = ResultKind.Fixed };
+        await using var app = await StartServerAsync(state);
+        using var client = new SpiceClientBuilder()
+            .WithFlightAddress(FlightAddress(app))
+            .WithUserAgent("my-app/1.2")
+            .WithMaxRetries(0)
+            .Build();
+
+        using (var reader = await client.SqlAsync("SELECT 1"))
+        {
+            Assert.That(await reader.MoveNext(CancellationToken.None), Is.True);
+        }
+
+        Assert.That(
+            state.Calls.Select(c => c.UserAgent),
+            Has.All.Matches(@"^my-app/1\.2 spice-dotnet/\d+\.\d+\.\d+\.\d+ \([^)]+\) grpc-dotnet/\d"));
     }
 
     [Test]
@@ -226,6 +311,7 @@ public class ParameterizedQueryTransportTest
             Assert.That(((Int64Array)batch!.Column(0)).GetValue(0), Is.EqualTo(5L));
             Assert.That(state.ClientCertificateSubjects, Has.All.EqualTo("CN=spice-dotnet-test-client"));
             Assert.That(state.ClientCertificateSubjects, Is.Not.Empty);
+            Assert.That(state.Calls.Select(c => c.UserAgent), Has.All.Matches(SdkUserAgentFirst));
         });
     }
 
