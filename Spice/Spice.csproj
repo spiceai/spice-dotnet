@@ -2,7 +2,7 @@
 
     <PropertyGroup>
         <PackageId>SpiceAI</PackageId>
-        <Version>0.5.1</Version>
+        <Version>1.0.0</Version>
         <TargetFrameworks>netstandard2.0;net8.0;net9.0;net10.0</TargetFrameworks>
 
         <!-- NuGet Package Metadata -->
@@ -21,6 +21,19 @@
         <!-- Generate XML documentation -->
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
         <NoWarn>$(NoWarn);CS1591</NoWarn>
+    </PropertyGroup>
+
+    <!--
+        API compatibility gate. `dotnet pack` compares the public API of this package with the
+        baseline release and fails on a difference that would break a caller, unless the
+        difference is listed in CompatibilitySuppressions.xml.
+
+        After each release, set the baseline to that release and delete the suppressions the
+        release shipped. A suppression that outlives its release hides the next break.
+    -->
+    <PropertyGroup>
+        <EnablePackageValidation>true</EnablePackageValidation>
+        <PackageValidationBaselineVersion>0.5.0</PackageValidationBaselineVersion>
     </PropertyGroup>
 
     <!-- Include README in package -->
