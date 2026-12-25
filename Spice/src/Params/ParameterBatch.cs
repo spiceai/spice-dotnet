@@ -62,6 +62,16 @@ internal static class ParameterBatch
             var fieldName = $"${i + 1}";
             fields[i] = new Field(fieldName, arrowType, nullable: true);
             arrays[i] = CreateArrowArray(value, arrowType);
+
+            // The builders bind a value they cannot convert as NULL. That is right for a null
+            // value only: for any other, the query would run with a value the caller never passed.
+            if (value != null && arrays[i].NullCount > 0)
+            {
+                throw new ArgumentException(
+                    $"Parameter {fieldName} is a {value.GetType().Name}, which cannot be bound as {arrowType.Name}. " +
+                    "Pass a value of the .NET type that Arrow type takes, as the Param factory methods do.",
+                    nameof(parameters));
+            }
         }
 
         var schema = new Schema(fields, null);

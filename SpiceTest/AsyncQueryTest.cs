@@ -35,6 +35,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Spice;
+using Spice.Errors;
 using Spice.Query;
 
 namespace SpiceTest;
@@ -118,6 +119,39 @@ public class AsyncQueryTest
         var batch = await reader.ReadNextRecordBatchAsync();
 
         Assert.That(batch, Is.Null);
+    }
+
+    // The runtime answers NOT_FOUND for the first chunk of a result that has no rows. Any other
+    // failure of that fetch says nothing about the result, and must not be reported as empty.
+    [TestCase(StatusCode.PermissionDenied, SpiceStatus.PermissionDenied)]
+    [TestCase(StatusCode.Internal, SpiceStatus.Internal)]
+    [TestCase(StatusCode.Unavailable, SpiceStatus.Unavailable)]
+    public async Task Test_GetResultsAsync_AFailureFetchingAnEmptyResult_IsNotAnEmptyResult(
+        StatusCode transportStatus, SpiceStatus expected)
+    {
+        await using var server = await AsyncQueryTestServer.StartAsync();
+        server.On(AsyncQueryActions.Submit, _ => """{"query_id":"q-3f","status":"PENDING"}""");
+        server.On(AsyncQueryActions.GetStatus, _ =>
+            """{"query_id":"q-3f","status":"SUCCEEDED","result":{"total_row_count":0,"total_chunk_count":0}}""");
+        server.On(AsyncQueryActions.GetResult, _ => throw new RpcException(new Status(transportStatus, "the fetch failed")));
+
+        using var client = server.BuildClient();
+        var query = await client.QueryAsync("SELECT 1 WHERE false");
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await query.GetResultsAsync());
+
+        Assert.That(thrown!.Status, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task Test_QueryWithParamsAsync_WithANullParameterArray_ThrowsArgumentNull()
+    {
+        await using var server = await AsyncQueryTestServer.StartAsync();
+        server.On(AsyncQueryActions.Submit, _ => """{"query_id":"q-3n","status":"PENDING"}""");
+        using var client = server.BuildClient();
+
+        Assert.That(() => client.QueryWithParamsAsync("SELECT $1", null!), Throws.ArgumentNullException);
+        Assert.That(server.CallCount(AsyncQueryActions.Submit), Is.Zero);
     }
 
     [Test]

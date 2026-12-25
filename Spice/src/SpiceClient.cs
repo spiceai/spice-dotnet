@@ -559,7 +559,7 @@ public class SpiceClient : IDisposable
     /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
     /// <param name="parameters">The parameter values</param>
     /// <returns>A handle for polling status and retrieving results</returns>
-    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
+    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty, or when the parameter array itself is null</exception>
     /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
     /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
     public Task<AsyncQuery> QueryWithParamsAsync(string sql, params object?[] parameters)
@@ -570,6 +570,13 @@ public class SpiceClient : IDisposable
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
         if (FlightClient == null) throw new InvalidOperationException("FlightClient not initialized");
+
+        // A bare null argument binds to the array itself, not to one null value.
+        if (parameters == null)
+        {
+            throw new ArgumentNullException(
+                nameof(parameters), "Pass a null value as (object?)null, or call QueryAsync for a query without parameters.");
+        }
 
         object? boundParameters = parameters.Length > 0 ? parameters : null;
         return FlightClient.QueryAsync(sql, boundParameters, CancellationToken.None);
