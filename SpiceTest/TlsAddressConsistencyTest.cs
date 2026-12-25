@@ -21,6 +21,8 @@ SOFTWARE.
 */
 
 using Spice;
+using Spice.Nsql;
+using Spice.Search;
 using static SpiceTest.FlightSqlTestServer;
 
 namespace SpiceTest;
@@ -29,7 +31,9 @@ namespace SpiceTest;
 /// A client that asks for TLS must not connect without it. Asking for TLS means
 /// <c>WithTls()</c>, <c>WithTlsRootCertificate</c> or <c>WithTlsClientCertificate</c>; an address
 /// passed to <c>WithFlightAddress</c> or <c>WithHttpAddress</c> that names a scheme without TLS
-/// contradicts that, and <c>Build()</c> refuses the pair instead of connecting in plaintext.
+/// contradicts that, and <c>Build()</c> refuses the pair instead of connecting in plaintext. An
+/// address that was not set stays at its local default, which has no TLS: the calls that would
+/// use it are refused.
 /// </summary>
 [TestFixture]
 public class TlsAddressConsistencyTest
@@ -127,8 +131,98 @@ public class TlsAddressConsistencyTest
         Assert.DoesNotThrow(() => new SpiceClientBuilder().WithFlightAddress("127.0.0.1:50051").WithTls().Build().Dispose());
     }
 
-    // The addresses the caller did not set stay at the SDK's local defaults, which are
-    // plaintext. A client that sets one address and asks for TLS is not refused for the other.
+    // An address the caller did not set stays at the SDK's local default, which has no TLS.
+    // A client that asks for TLS and uses only the other address is built; a call that would
+    // go to the default address is refused, instead of going out without TLS.
+    [TestCaseSource(nameof(TlsSettings))]
+    public void TlsAskedFor_WithTheDefaultFlightAddress_RefusesFlightCalls(string setting)
+    {
+        using var pki = new TestPki();
+        using var client = Apply(new SpiceClientBuilder().WithHttpAddress("https://127.0.0.1:8090"), setting, pki).Build();
+
+        var calls = new (string Name, Func<Task> Call)[]
+        {
+            ("SqlAsync", () => client.SqlAsync("SELECT 1")),
+            ("SqlWithParamsAsync", () => client.SqlWithParamsAsync("SELECT $1", 1L)),
+            ("QueryAsync", () => client.QueryAsync("SELECT 1")),
+            ("QueryWithParamsAsync", () => client.QueryWithParamsAsync("SELECT $1", 1L)),
+        };
+
+        foreach (var (name, call) in calls)
+        {
+            var thrown = Assert.ThrowsAsync<InvalidOperationException>(async () => await call(), name);
+            Assert.That(thrown!.Message, Does.Contain("WithFlightAddress").And.Contain("TLS"), name);
+        }
+    }
+
+    [TestCaseSource(nameof(TlsSettings))]
+    public void TlsAskedFor_WithTheDefaultHttpAddress_RefusesHttpCalls(string setting)
+    {
+        using var pki = new TestPki();
+        using var client = Apply(new SpiceClientBuilder().WithFlightAddress("grpc+tls://127.0.0.1:50051"), setting, pki).Build();
+
+        var calls = new (string Name, Func<Task> Call)[]
+        {
+            ("RefreshDatasetAsync", () => client.RefreshDatasetAsync("orders")),
+            ("IsSpiceHealthyAsync", () => client.IsSpiceHealthyAsync()),
+            ("IsSpiceReadyAsync", () => client.IsSpiceReadyAsync()),
+            ("GetRuntimeStatusAsync", () => client.GetRuntimeStatusAsync()),
+            ("SearchAsync", () => client.SearchAsync(new SearchRequest("x"))),
+            ("ListActiveQueriesAsync", () => client.ListActiveQueriesAsync()),
+            ("CancelActiveQueryAsync", () => client.CancelActiveQueryAsync("id")),
+            ("NsqlAsync", () => client.NsqlAsync(new NsqlRequest("x"))),
+            ("NsqlGenerateSqlAsync", () => client.NsqlGenerateSqlAsync(new NsqlRequest("x"))),
+        };
+
+        foreach (var (name, call) in calls)
+        {
+            var thrown = Assert.ThrowsAsync<InvalidOperationException>(async () => await call(), name);
+            Assert.That(thrown!.Message, Does.Contain("WithHttpAddress").And.Contain("TLS"), name);
+        }
+    }
+
+    // With neither address set the client is built too, and every call is refused.
+    [TestCaseSource(nameof(TlsSettings))]
+    public void TlsAskedFor_WithNoAddressSet_RefusesEveryCall(string setting)
+    {
+        using var pki = new TestPki();
+        using var client = Apply(new SpiceClientBuilder(), setting, pki).Build();
+
+        var flight = Assert.ThrowsAsync<InvalidOperationException>(async () => await client.SqlAsync("SELECT 1"));
+        var http = Assert.ThrowsAsync<InvalidOperationException>(async () => await client.IsSpiceReadyAsync());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(flight!.Message, Does.Contain("WithFlightAddress"));
+            Assert.That(http!.Message, Does.Contain("WithHttpAddress"));
+        });
+    }
+
+    // A certificate file that cannot be read fails at Build(), also when the calls that would
+    // have used it are refused.
+    [Test]
+    public void TlsAskedFor_WithNoAddressSet_StillReadsTheCertificateFiles()
+    {
+        var thrown = Assert.Catch(() => new SpiceClientBuilder().WithTlsRootCertificate("/nonexistent/ca.pem").Build().Dispose());
+
+        Assert.That(thrown, Is.Not.InstanceOf<InvalidOperationException>());
+    }
+
+    // With an API key, gRPC refuses to create a channel that has credentials and no TLS. A
+    // client that only makes HTTP calls must not fail to build over the Flight default.
+    [Test]
+    public void TlsAskedFor_WithAnApiKey_AnHttpOnlyClientBuilds()
+    {
+        using var pki = new TestPki();
+
+        Assert.DoesNotThrow(() => new SpiceClientBuilder()
+            .WithHttpAddress("https://127.0.0.1:8090")
+            .WithTlsRootCertificate(pki.CaCertFile)
+            .WithApiKey("plain-key")
+            .Build()
+            .Dispose());
+    }
+
     [Test]
     public void TlsAskedFor_WithOnlyOneAddressSet_Builds()
     {

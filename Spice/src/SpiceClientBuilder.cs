@@ -166,7 +166,8 @@ public class SpiceClientBuilder
     /// With TLS asked for, here or by configuring a TLS certificate, <see cref="Build"/> refuses an
     /// address passed to <see cref="WithFlightAddress"/> or <see cref="WithHttpAddress"/> whose
     /// scheme has no TLS, instead of connecting without it. An address that is not set stays at its
-    /// default and is not checked.
+    /// local default, which has no TLS: the client is built, and the calls that would use that
+    /// address throw <see cref="InvalidOperationException"/>. Set both addresses when both are used.
     /// </remarks>
     /// <param name="useTls">Whether to use TLS (true) or plaintext (false)</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>

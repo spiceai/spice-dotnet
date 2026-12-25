@@ -332,8 +332,9 @@ using var tlsClient = new SpiceClientBuilder()
 TLS is asked for with `WithTls()`, `WithTlsRootCertificate` or `WithTlsClientCertificate`. An address passed to
 `WithFlightAddress` or `WithHttpAddress` whose scheme has no TLS (`grpc://`, `grpc+tcp://`, `http://`) contradicts
 that, and `Build()` throws `InvalidOperationException` instead of connecting without TLS. An address that is not
-set stays at its local default (`http://localhost:50051`, `http://localhost:8090`) and is not checked, so set both
-addresses when both are used over TLS.
+set stays at its local default (`http://localhost:50051`, `http://localhost:8090`), which has no TLS: the client is
+built, and the calls that would use that address throw `InvalidOperationException`. Set both addresses when both
+are used.
 
 The Flight client accepts messages of up to 100 MiB, the same limit the runtime applies to messages it receives.
 The runtime sends each record batch as one message, so a batch of wide rows (nested columns, long strings) can be larger than gRPC's default of 4 MiB.
