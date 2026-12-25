@@ -57,6 +57,7 @@ public class ParameterizedQueryTransportTest
     private static readonly string[] ExpectedQueries = { "SELECT $1, $2, $3" };
     private static readonly string[] ExpectedParameterNames = { "$1", "$2", "$3" };
     private static readonly string[] ExpectedUpdatedHandles = { UpdatedHandle };
+    private static readonly byte[] LargeBinaryValue = { 1, 2, 3 };
     private static readonly string[] ExpectedCalls =
     {
         "DoAction:CreatePreparedStatement", "DoPut", "GetFlightInfo", "DoGet", "DoAction:ClosePreparedStatement",
@@ -89,6 +90,30 @@ public class ParameterizedQueryTransportTest
             Assert.That(timestamp.Unit, Is.EqualTo(TimeUnit.Nanosecond));
             Assert.That(timestamp.Timezone, Is.EqualTo("UTC"));
             Assert.That(((TimestampArray)batch.Column(2)).GetValue(0), Is.EqualTo(-1L));
+        });
+    }
+
+    [Test]
+    public async Task LargeStringAndLargeBinary_ReachTheServerWithTheirValues()
+    {
+        var state = new ServerState();
+        await using var app = await StartServerAsync(state);
+        using var client = new SpiceClientBuilder()
+            .WithFlightAddress($"grpc://{new Uri(app.Urls.First()).Authority}")
+            .WithMaxRetries(0)
+            .Build();
+
+        using var stream = await client.SqlWithParamsAsync(
+            "SELECT $1, $2", Param.LargeString("héllo"), Param.LargeBinary(LargeBinaryValue));
+        using var batch = await stream!.ReadNextRecordBatchAsync();
+        Assert.That(batch, Is.Not.Null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(batch!.Schema.GetFieldByIndex(0).DataType, Is.InstanceOf<LargeStringType>());
+            Assert.That(batch.Schema.GetFieldByIndex(1).DataType, Is.InstanceOf<LargeBinaryType>());
+            Assert.That(((LargeStringArray)batch.Column(0)).GetString(0), Is.EqualTo("héllo"));
+            Assert.That(((LargeBinaryArray)batch.Column(1)).GetBytes(0).ToArray(), Is.EqualTo(LargeBinaryValue));
         });
     }
 

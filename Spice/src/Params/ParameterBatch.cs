@@ -125,9 +125,9 @@ internal static class ParameterBatch
             HalfFloatType => CreateHalfFloatArray(value is Half h ? h : null),
 #endif
             StringType => CreateStringArray(value as string),
-            LargeStringType => CreateStringArray(value as string), // Use StringArray for both
+            LargeStringType => ArrowArrayBuilder.BuildLargeString(value as string),
             BinaryType => CreateBinaryArray(value as byte[]),
-            LargeBinaryType => CreateBinaryArray(value as byte[]), // Use BinaryArray for both
+            LargeBinaryType => ArrowArrayBuilder.BuildLargeBinary(value as byte[]),
             Date32Type => CreateDate32Array(value),
             Date64Type => CreateDate64Array(value),
             Time32Type t32 => CreateTime32Array(value, t32.Unit),
