@@ -192,8 +192,13 @@ public class SpiceClientBuilder
     /// Initiates <see cref="SpiceClient" /> with provided parameters.
     /// </summary>
     /// <returns>The current instance of <see cref="SpiceClient"/> for method chaining.</returns>
-    /// <exception cref="Spice.Errors.SpiceException">Spice exception</exception>
-    /// <exception cref="Grpc.Core.RpcException">gRPC exception</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown with <see cref="Spice.Errors.SpiceStatus.FailedToAuthenticate"/> when signing in to Spice Cloud fails
+    /// </exception>
+    /// <exception cref="System.ArgumentException">Thrown when the Flight address is not valid</exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when only one of the TLS client certificate and its key is configured
+    /// </exception>
     public SpiceClient Build()
     {
         _spiceClient.Init();

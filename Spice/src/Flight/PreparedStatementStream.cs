@@ -31,15 +31,26 @@ namespace Spice.Flight;
 /// <see cref="IArrowArrayStream"/>. Disposing it ends the stream and closes the prepared
 /// statement on the server.
 /// </summary>
+/// <remarks>
+/// Cancelling the token of a read cancels the call, so the stream cannot be read further.
+/// </remarks>
 internal sealed class PreparedStatementStream : IArrowArrayStream
 {
     private readonly FlightRecordBatchStreamingCall _call;
+    private readonly CancellationTokenSource _callCancellation;
     private readonly Func<Task> _closeStatement;
     private bool _disposed;
 
-    internal PreparedStatementStream(FlightRecordBatchStreamingCall call, Schema schema, Func<Task> closeStatement)
+    /// <param name="call">The call that streams the result</param>
+    /// <param name="callCancellation">The source of the token the call was started with</param>
+    /// <param name="schema">The schema of the result</param>
+    /// <param name="closeStatement">Closes the prepared statement on the server</param>
+    internal PreparedStatementStream(
+        FlightRecordBatchStreamingCall call, CancellationTokenSource callCancellation, Schema schema,
+        Func<Task> closeStatement)
     {
         _call = call;
+        _callCancellation = callCancellation;
         Schema = schema;
         _closeStatement = closeStatement;
     }
@@ -53,9 +64,24 @@ internal sealed class PreparedStatementStream : IArrowArrayStream
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        return await _call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false)
-            ? _call.ResponseStream.Current
-            : null;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // The Flight reader does not watch the token while it waits for the next batch, so a
+        // cancelled token ends the read by cancelling the call.
+        using var registration = cancellationToken.Register(
+            static source => ((CancellationTokenSource)source!).Cancel(), _callCancellation);
+        try
+        {
+            return await _call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false)
+                ? _call.ResponseStream.Current
+                : null;
+        }
+        catch (OperationCanceledException ex) when (
+            cancellationToken.IsCancellationRequested && ex.CancellationToken != cancellationToken)
+        {
+            // Report the caller's token, not the one the call was started with.
+            throw new OperationCanceledException(ex.Message, ex.InnerException, cancellationToken);
+        }
     }
 
     public void Dispose()
@@ -64,6 +90,7 @@ internal sealed class PreparedStatementStream : IArrowArrayStream
         _disposed = true;
 
         _call.Dispose();
+        _callCancellation.Dispose();
 
         // Closing the statement is a courtesy to the server. A failure here must not hide the
         // result the caller already has, and the server drops the statement with the session.

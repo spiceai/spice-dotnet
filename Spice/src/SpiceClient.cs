@@ -134,8 +134,11 @@ public class SpiceClient : IDisposable
     /// <returns>A task representing asynchronus operation, with a result of type <see cref="FlightClientRecordBatchStreamReader"/></returns>
     /// <param name="sql">SQL to be executed against Spice</param>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
-    /// <exception cref="Spice.Errors.SpiceException">Spice exception</exception>
-    /// <exception cref="Grpc.Core.RpcException">gRPC exception</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
+    /// throws it as well when the stream breaks before its end. <see cref="Spice.Errors.SpiceException.Status"/>
+    /// says why.
+    /// </exception>
     public Task<FlightClientRecordBatchStreamReader> SqlAsync(string sql)
     {
 #if NET8_0_OR_GREATER
@@ -182,8 +185,16 @@ public class SpiceClient : IDisposable
     /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
     /// <param name="parameters">The parameter values (can be plain values or Param instances)</param>
     /// <returns>A task representing the asynchronous operation, with an IArrowArrayStream result</returns>
-    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
+    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty, or a parameter has a type that cannot be bound</exception>
     /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
+    /// throws it as well when the stream breaks before its end. <see cref="Spice.Errors.SpiceException.Status"/>
+    /// says why.
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">
+    /// Thrown by a read from the returned stream when the token passed to that read is cancelled
+    /// </exception>
     public Task<IArrowArrayStream?> SqlWithParamsAsync(string sql, params object?[] parameters)
     {
 #if NET8_0_OR_GREATER
@@ -440,6 +451,8 @@ public class SpiceClient : IDisposable
     /// <returns>A handle for polling status and retrieving results</returns>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
     /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
+    /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<AsyncQuery> QueryAsync(string sql, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -465,6 +478,7 @@ public class SpiceClient : IDisposable
     /// <returns>A handle for polling status and retrieving results</returns>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
     /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
+    /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
     public Task<AsyncQuery> QueryWithParamsAsync(string sql, params object?[] parameters)
     {
 #if NET8_0_OR_GREATER

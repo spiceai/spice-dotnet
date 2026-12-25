@@ -29,6 +29,7 @@ using Apache.Arrow.Flight.Client;
 using Apache.Arrow.Ipc;
 using Google.Protobuf;
 using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Grpc.Net.Client;
 using Polly.Retry;
 using Spice.Auth;
@@ -168,7 +169,10 @@ internal class SpiceFlightClient : IDisposable
         _httpClient = options.HttpClient;
 
         _channel = GrpcChannel.ForAddress(address, options);
-        _flightClient = new FlightClient(_channel);
+
+        // Every query call goes through the interceptor, which turns a failure of the transport
+        // into the exception the SDK throws. The handshake reports its own failures.
+        _flightClient = new FlightClient(_channel.Intercept(new ErrorMappingInterceptor()));
 
         // A Bearer key is the credential itself and goes out on every call; only a Spice Cloud
         // key is exchanged for a session token through the Basic handshake.
@@ -180,7 +184,7 @@ internal class SpiceFlightClient : IDisposable
 
     private async Task AuthenticateAsync()
     {
-        var stream = _flightClient.Handshake();
+        var stream = new FlightClient(_channel).Handshake();
 
         Metadata headers;
         try
@@ -288,7 +292,7 @@ internal class SpiceFlightClient : IDisposable
             var endpoints = flightInfo.Endpoints;
             if (endpoints.Count == 0)
             {
-                throw new InvalidOperationException("Failed to get endpoint from flight info");
+                throw new SpiceException(SpiceStatus.Internal, "The runtime returned no endpoint for the query.");
             }
 
             var stream = _flightClient.GetStream(endpoints[0].Ticket);
@@ -324,20 +328,25 @@ internal class SpiceFlightClient : IDisposable
                 var flightInfo = await _flightClient.GetInfo(descriptor).ConfigureAwait(false);
                 if (flightInfo.Endpoints.Count == 0)
                 {
-                    throw new InvalidOperationException("Failed to get endpoint from flight info");
+                    throw new SpiceException(SpiceStatus.Internal, "The runtime returned no endpoint for the query.");
                 }
 
-                var call = _flightClient.GetStream(flightInfo.Endpoints[0].Ticket);
+                // The stream owns this source: cancelling it is how a read that is waiting for
+                // the next batch gets cancelled.
+                var callCancellation = new CancellationTokenSource();
+                var call = _flightClient.GetStream(
+                    flightInfo.Endpoints[0].Ticket, new Metadata(), null, callCancellation.Token);
                 try
                 {
                     var schema = await call.ResponseStream.Schema.ConfigureAwait(false);
                     var statement = handle;
                     return (IArrowArrayStream?)new PreparedStatementStream(
-                        call, schema, () => ClosePreparedStatementAsync(statement));
+                        call, callCancellation, schema, () => ClosePreparedStatementAsync(statement));
                 }
                 catch
                 {
                     call.Dispose();
+                    callCancellation.Dispose();
                     throw;
                 }
             }
@@ -347,7 +356,7 @@ internal class SpiceFlightClient : IDisposable
                 {
                     await ClosePreparedStatementAsync(handle).ConfigureAwait(false);
                 }
-                catch (RpcException)
+                catch (Exception closeFailure) when (closeFailure is SpiceException or OperationCanceledException)
                 {
                     // The failure that brought us here is the one worth reporting.
                 }
@@ -366,10 +375,28 @@ internal class SpiceFlightClient : IDisposable
         ByteString? handle = null;
         while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
         {
-            handle ??= FlightSqlMessages.ReadCreatePreparedStatementResult(call.ResponseStream.Current.Body);
+            var body = call.ResponseStream.Current.Body;
+            handle ??= ReadFlightSql(() => FlightSqlMessages.ReadCreatePreparedStatementResult(body));
         }
 
-        return handle ?? throw new InvalidOperationException("The runtime returned no prepared statement.");
+        return handle ?? throw new SpiceException(SpiceStatus.Internal, "The runtime returned no prepared statement.");
+    }
+
+    /// <summary>
+    /// Reads a Flight SQL message. One the SDK cannot read is a failure of the runtime, so it
+    /// surfaces as the SDK's exception and not as the parser's.
+    /// </summary>
+    private static T ReadFlightSql<T>(Func<T> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception ex) when (ex is InvalidProtocolBufferException or InvalidOperationException)
+        {
+            throw new SpiceException(
+                SpiceStatus.Internal, "The runtime returned a prepared statement result the SDK could not read.", ex);
+        }
     }
 
     /// <summary>
@@ -386,8 +413,8 @@ internal class SpiceFlightClient : IDisposable
         var current = handle;
         while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
         {
-            var updated = FlightSqlMessages.ReadDoPutPreparedStatementResult(
-                call.ResponseStream.Current.ApplicationMetadata);
+            var metadata = call.ResponseStream.Current.ApplicationMetadata;
+            var updated = ReadFlightSql(() => FlightSqlMessages.ReadDoPutPreparedStatementResult(metadata));
             if (updated != null)
             {
                 current = updated;

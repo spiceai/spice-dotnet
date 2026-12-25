@@ -20,9 +20,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-using Grpc.Core;
 using Polly;
 using Polly.Retry;
+using Spice.Errors;
 
 namespace Spice.Common;
 
@@ -33,17 +33,19 @@ namespace Spice.Common;
 internal static class RetryPolicyFactory
 {
     /// <summary>
-    /// Creates an async retry policy for RPC exceptions (used by Flight client).
+    /// Creates an async retry policy for failed Flight calls (used by Flight client). A call
+    /// is repeated when its status says the failure may be temporary.
     /// </summary>
     public static AsyncRetryPolicy CreateRpcRetryPolicy(int maxRetries, Action<Exception, TimeSpan, int>? onRetry = null)
     {
         return Policy
-            .Handle<RpcException>(ex =>
-                ex.Status.StatusCode is StatusCode.Unavailable
-                    or StatusCode.DeadlineExceeded
-                    or StatusCode.Aborted
-                    or StatusCode.Internal
-                    or StatusCode.Unknown)
+            .Handle<SpiceException>(ex =>
+                ex.InnerException is Grpc.Core.RpcException
+                && ex.Status is SpiceStatus.Unavailable
+                    or SpiceStatus.DeadlineExceeded
+                    or SpiceStatus.Aborted
+                    or SpiceStatus.Internal
+                    or SpiceStatus.Unknown)
             .WaitAndRetryAsync(
                 retryCount: maxRetries,
                 sleepDurationProvider: CalculateSleepDuration,

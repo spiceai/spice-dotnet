@@ -20,25 +20,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-using System.Collections.Concurrent;
-using System.Net;
-using System.Security.Cryptography.X509Certificates;
 using Apache.Arrow;
-using Apache.Arrow.Flight;
-using Apache.Arrow.Flight.Server;
 using Apache.Arrow.Types;
-using Google.Protobuf;
-using Google.Protobuf.WellKnownTypes;
-using Grpc.Core;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Server.Kestrel.Core;
-using Microsoft.AspNetCore.Server.Kestrel.Https;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 using Spice;
+using Spice.Errors;
 using Spice.Params;
+using static SpiceTest.FlightSqlTestServer;
 
 namespace SpiceTest;
 
@@ -51,16 +39,13 @@ namespace SpiceTest;
 [NonParallelizable]
 public class ParameterizedQueryTransportTest
 {
-    private const string FirstHandle = "handle-1";
-    private const string UpdatedHandle = "handle-2";
-
     private static readonly string[] ExpectedQueries = { "SELECT $1, $2, $3" };
     private static readonly string[] ExpectedParameterNames = { "$1", "$2", "$3" };
     private static readonly string[] ExpectedUpdatedHandles = { UpdatedHandle };
     private static readonly byte[] LargeBinaryValue = { 1, 2, 3 };
     private static readonly string[] ExpectedCalls =
     {
-        "DoAction:CreatePreparedStatement", "DoPut", "GetFlightInfo", "DoGet", "DoAction:ClosePreparedStatement",
+        CreatePreparedStatement, DoPutRpc, GetFlightInfoRpc, DoGetRpc, ClosePreparedStatement,
     };
 
     [Test]
@@ -69,7 +54,7 @@ public class ParameterizedQueryTransportTest
         var state = new ServerState();
         await using var app = await StartServerAsync(state);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc://{new Uri(app.Urls.First()).Authority}")
+            .WithFlightAddress(FlightAddress(app))
             .WithMaxRetries(0)
             .Build();
 
@@ -99,7 +84,7 @@ public class ParameterizedQueryTransportTest
         var state = new ServerState();
         await using var app = await StartServerAsync(state);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc://{new Uri(app.Urls.First()).Authority}")
+            .WithFlightAddress(FlightAddress(app))
             .WithMaxRetries(0)
             .Build();
 
@@ -123,7 +108,7 @@ public class ParameterizedQueryTransportTest
         var state = new ServerState { Result = ResultKind.Fixed };
         await using var app = await StartServerAsync(state);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc://{new Uri(app.Urls.First()).Authority}")
+            .WithFlightAddress(FlightAddress(app))
             .WithMaxRetries(0)
             .Build();
 
@@ -133,7 +118,7 @@ public class ParameterizedQueryTransportTest
         Assert.Multiple(() =>
         {
             Assert.That(batch!.Length, Is.EqualTo(1));
-            Assert.That(state.Calls.Select(c => c.Rpc), Does.Not.Contain("DoPut"));
+            Assert.That(state.Calls.Select(c => c.Rpc), Does.Not.Contain(DoPutRpc));
         });
     }
 
@@ -145,7 +130,7 @@ public class ParameterizedQueryTransportTest
         var state = new ServerState { ReturnUpdatedHandle = true };
         await using var app = await StartServerAsync(state);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc://{new Uri(app.Urls.First()).Authority}")
+            .WithFlightAddress(FlightAddress(app))
             .WithMaxRetries(0)
             .Build();
 
@@ -169,7 +154,7 @@ public class ParameterizedQueryTransportTest
         var state = new ServerState();
         await using var app = await StartServerAsync(state);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc://{new Uri(app.Urls.First()).Authority}")
+            .WithFlightAddress(FlightAddress(app))
             .WithApiKey("plain-test-key")
             .WithMaxRetries(0)
             .Build();
@@ -179,7 +164,7 @@ public class ParameterizedQueryTransportTest
         {
         }
 
-        await WaitForAsync(() => state.Calls.Any(c => c.Rpc == "DoAction:ClosePreparedStatement"));
+        await WaitForAsync(() => state.Calls.Any(c => c.Rpc == ClosePreparedStatement));
         var calls = state.Calls.ToArray();
         Assert.Multiple(() =>
         {
@@ -194,7 +179,7 @@ public class ParameterizedQueryTransportTest
         var state = new ServerState { Result = ResultKind.Wide };
         await using var app = await StartServerAsync(state);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc://{new Uri(app.Urls.First()).Authority}")
+            .WithFlightAddress(FlightAddress(app))
             .WithMaxRetries(0)
             .Build();
 
@@ -225,9 +210,9 @@ public class ParameterizedQueryTransportTest
     {
         using var pki = new MtlsTest.TestPki();
         var state = new ServerState();
-        await using var app = await StartServerAsync(state, pki, requireClientCertificate: true);
+        await using var app = await StartServerAsync(state, pki.ServerCert, pki.CaCert, requireClientCertificate: true);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc+tls://127.0.0.1:{new Uri(app.Urls.First()).Port}")
+            .WithFlightAddress(FlightAddress(app, tls: true))
             .WithTlsRootCertificate(pki.CaCertFile)
             .WithTlsClientCertificate(pki.ClientCertFile, pki.ClientKeyFile)
             .WithMaxRetries(0)
@@ -249,9 +234,9 @@ public class ParameterizedQueryTransportTest
     {
         using var pki = new MtlsTest.TestPki();
         var state = new ServerState();
-        await using var app = await StartServerAsync(state, pki, requireClientCertificate: false);
+        await using var app = await StartServerAsync(state, pki.ServerCert, pki.CaCert, requireClientCertificate: false);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc+tls://127.0.0.1:{new Uri(app.Urls.First()).Port}")
+            .WithFlightAddress(FlightAddress(app, tls: true))
             .WithTlsRootCertificate(pki.CaCertFile)
             .WithMaxRetries(0)
             .Build();
@@ -267,14 +252,14 @@ public class ParameterizedQueryTransportTest
     {
         using var pki = new MtlsTest.TestPki();
         var state = new ServerState();
-        await using var app = await StartServerAsync(state, pki, requireClientCertificate: true);
+        await using var app = await StartServerAsync(state, pki.ServerCert, pki.CaCert, requireClientCertificate: true);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc+tls://127.0.0.1:{new Uri(app.Urls.First()).Port}")
+            .WithFlightAddress(FlightAddress(app, tls: true))
             .WithTlsRootCertificate(pki.CaCertFile)
             .WithMaxRetries(0)
             .Build();
 
-        Assert.That(async () => await client.SqlWithParamsAsync("SELECT $1", 5L), Throws.InstanceOf<RpcException>());
+        Assert.That(async () => await client.SqlWithParamsAsync("SELECT $1", 5L), Throws.InstanceOf<SpiceException>());
         Assert.That(state.Calls, Is.Empty);
     }
 
@@ -283,264 +268,13 @@ public class ParameterizedQueryTransportTest
     {
         using var pki = new MtlsTest.TestPki();
         var state = new ServerState();
-        await using var app = await StartServerAsync(state, pki, requireClientCertificate: false);
+        await using var app = await StartServerAsync(state, pki.ServerCert, pki.CaCert, requireClientCertificate: false);
         using var client = new SpiceClientBuilder()
-            .WithFlightAddress($"grpc+tls://127.0.0.1:{new Uri(app.Urls.First()).Port}")
+            .WithFlightAddress(FlightAddress(app, tls: true))
             .WithMaxRetries(0)
             .Build();
 
-        Assert.That(async () => await client.SqlWithParamsAsync("SELECT $1", 5L), Throws.InstanceOf<RpcException>());
+        Assert.That(async () => await client.SqlWithParamsAsync("SELECT $1", 5L), Throws.InstanceOf<SpiceException>());
         Assert.That(state.Calls, Is.Empty);
-    }
-
-    private static async Task WaitForAsync(Func<bool> condition)
-    {
-        for (var i = 0; i < 100 && !condition(); i++)
-        {
-            await Task.Delay(50);
-        }
-    }
-
-    private enum ResultKind
-    {
-        /// <summary>Return the bound parameter batch as the result.</summary>
-        EchoParameters,
-        Fixed,
-        Wide,
-    }
-
-    private sealed record Call(string Rpc, string? Authorization, string? UserAgent);
-
-    private sealed class ServerState
-    {
-        public const int WideRows = 80_000;
-
-        public ResultKind Result { get; init; } = ResultKind.EchoParameters;
-        public bool ReturnUpdatedHandle { get; init; }
-        public ConcurrentQueue<Call> Calls { get; } = new();
-        public ConcurrentQueue<string> Queries { get; } = new();
-        public ConcurrentQueue<string> ExecutedHandles { get; } = new();
-        public ConcurrentQueue<string> ClosedHandles { get; } = new();
-        public ConcurrentQueue<string> ClientCertificateSubjects { get; } = new();
-        public RecordBatch? Bound { get; set; }
-    }
-
-    private static async Task<WebApplication> StartServerAsync(
-        ServerState state, MtlsTest.TestPki? pki = null, bool requireClientCertificate = false)
-    {
-        var builder = WebApplication.CreateBuilder();
-        builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(o =>
-        {
-            o.Limits.MaxRequestBodySize = null;
-            o.Listen(IPAddress.Loopback, 0, lo =>
-            {
-                lo.Protocols = HttpProtocols.Http2;
-                if (pki == null)
-                {
-                    return;
-                }
-
-                lo.UseHttps(new HttpsConnectionAdapterOptions
-                {
-                    ServerCertificate = pki.ServerCert,
-                    ClientCertificateMode = requireClientCertificate
-                        ? ClientCertificateMode.RequireCertificate
-                        : ClientCertificateMode.NoCertificate,
-                    ClientCertificateValidation = (certificate, _, _) =>
-                    {
-                        using var chain = new X509Chain();
-                        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                        chain.ChainPolicy.CustomTrustStore.Add(pki.CaCert);
-                        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-                        var trusted = chain.Build(certificate);
-                        if (trusted)
-                        {
-                            state.ClientCertificateSubjects.Enqueue(certificate.Subject);
-                        }
-
-                        return trusted;
-                    },
-                });
-            });
-        });
-        builder.Services.AddSingleton(state);
-        builder.Services.AddGrpc(o => o.MaxSendMessageSize = null).AddFlightServer<FlightSqlServer>();
-        var app = builder.Build();
-        app.MapFlightEndpoint();
-        await app.StartAsync().ConfigureAwait(false);
-        return app;
-    }
-
-    private sealed class FlightSqlServer : FlightServer
-    {
-        private const string TypeUrlPrefix = "type.googleapis.com/arrow.flight.protocol.sql.";
-
-        private static readonly Schema FixedSchema = new Schema.Builder()
-            .Field(f => f.Name("one").DataType(Int64Type.Default))
-            .Build();
-
-        private static readonly Lazy<RecordBatch> WideBatch = new(BuildWideBatch);
-
-        private readonly ServerState _state;
-
-        public FlightSqlServer(ServerState state)
-        {
-            _state = state;
-        }
-
-        private static RecordBatch BuildWideBatch()
-        {
-            var ids = new Int64Array.Builder();
-            var payloads = new StringArray.Builder();
-            var payload = new string('x', 250);
-            for (var i = 0; i < ServerState.WideRows; i++)
-            {
-                ids.Append(i);
-                payloads.Append(payload);
-            }
-
-            var schema = new Schema.Builder()
-                .Field(f => f.Name("id").DataType(Int64Type.Default))
-                .Field(f => f.Name("payload").DataType(StringType.Default))
-                .Build();
-            return new RecordBatch(schema, new IArrowArray[] { ids.Build(), payloads.Build() }, ServerState.WideRows);
-        }
-
-        private void Record(string rpc, ServerCallContext context)
-        {
-            _state.Calls.Enqueue(new Call(
-                rpc,
-                context.RequestHeaders.GetValue("authorization"),
-                context.RequestHeaders.GetValue("user-agent")));
-        }
-
-        private static ByteString HandleMessage(string handle)
-        {
-            // A message whose only field is `bytes prepared_statement_handle = 1`.
-            using var buffer = new MemoryStream();
-            using (var output = new CodedOutputStream(buffer, leaveOpen: true))
-            {
-                output.WriteTag(1, WireFormat.WireType.LengthDelimited);
-                output.WriteBytes(ByteString.CopyFromUtf8(handle));
-                output.Flush();
-            }
-
-            return ByteString.CopyFrom(buffer.ToArray());
-        }
-
-        private static string ReadField1(ByteString message)
-        {
-            var input = message.CreateCodedInput();
-            uint tag;
-            while ((tag = input.ReadTag()) != 0)
-            {
-                if (WireFormat.GetTagFieldNumber(tag) == 1)
-                {
-                    return input.ReadBytes().ToStringUtf8();
-                }
-
-                input.SkipLastField();
-            }
-
-            return string.Empty;
-        }
-
-        private static string ReadHandle(ByteString command, string expectedMessage)
-        {
-            var any = Any.Parser.ParseFrom(command);
-            if (any.TypeUrl != TypeUrlPrefix + expectedMessage)
-            {
-                throw new RpcException(new Status(StatusCode.Unimplemented, $"no handler for {any.TypeUrl}"));
-            }
-
-            return ReadField1(any.Value);
-        }
-
-        public override async Task DoAction(FlightAction request, IAsyncStreamWriter<FlightResult> responseStream,
-            ServerCallContext context)
-        {
-            Record("DoAction:" + request.Type, context);
-            switch (request.Type)
-            {
-                case "CreatePreparedStatement":
-                    var create = Any.Parser.ParseFrom(request.Body);
-                    if (create.TypeUrl != TypeUrlPrefix + "ActionCreatePreparedStatementRequest")
-                    {
-                        throw new RpcException(new Status(StatusCode.InvalidArgument, $"unexpected {create.TypeUrl}"));
-                    }
-
-                    _state.Queries.Enqueue(ReadField1(create.Value));
-                    var result = new Any
-                    {
-                        TypeUrl = TypeUrlPrefix + "ActionCreatePreparedStatementResult",
-                        Value = HandleMessage(FirstHandle),
-                    };
-                    await responseStream.WriteAsync(new FlightResult(result.ToByteString())).ConfigureAwait(false);
-                    break;
-                case "ClosePreparedStatement":
-                    _state.ClosedHandles.Enqueue(ReadHandle(request.Body, "ActionClosePreparedStatementRequest"));
-                    break;
-                default:
-                    throw new RpcException(new Status(StatusCode.Unimplemented, $"no handler for action {request.Type}"));
-            }
-        }
-
-        public override async Task DoPut(FlightServerRecordBatchStreamReader requestStream,
-            IAsyncStreamWriter<FlightPutResult> responseStream, ServerCallContext context)
-        {
-            Record("DoPut", context);
-            var descriptor = await requestStream.FlightDescriptor.ConfigureAwait(false);
-            var handle = ReadHandle(descriptor.Command, "CommandPreparedStatementQuery");
-            if (handle != FirstHandle)
-            {
-                throw new RpcException(new Status(StatusCode.InvalidArgument, $"unknown handle {handle}"));
-            }
-
-            while (await requestStream.MoveNext().ConfigureAwait(false))
-            {
-                _state.Bound = requestStream.Current;
-            }
-
-            if (_state.ReturnUpdatedHandle)
-            {
-                await responseStream.WriteAsync(new FlightPutResult(HandleMessage(UpdatedHandle))).ConfigureAwait(false);
-            }
-        }
-
-        public override Task<FlightInfo> GetFlightInfo(FlightDescriptor request, ServerCallContext context)
-        {
-            Record("GetFlightInfo", context);
-            var handle = ReadHandle(request.Command, "CommandPreparedStatementQuery");
-            var expected = _state.ReturnUpdatedHandle ? UpdatedHandle : FirstHandle;
-            if (handle != expected)
-            {
-                throw new RpcException(new Status(StatusCode.InvalidArgument, $"stale handle {handle}"));
-            }
-
-            _state.ExecutedHandles.Enqueue(handle);
-            var schema = _state.Result switch
-            {
-                ResultKind.Wide => WideBatch.Value.Schema,
-                ResultKind.Fixed => FixedSchema,
-                _ => _state.Bound!.Schema,
-            };
-            var endpoint = new FlightEndpoint(new FlightTicket("result"), System.Array.Empty<FlightLocation>());
-            return Task.FromResult(new FlightInfo(schema, request, new[] { endpoint }, -1, -1));
-        }
-
-        public override async Task DoGet(FlightTicket ticket, FlightServerRecordBatchStreamWriter responseStream,
-            ServerCallContext context)
-        {
-            Record("DoGet", context);
-            var batch = _state.Result switch
-            {
-                ResultKind.Wide => WideBatch.Value,
-                ResultKind.Fixed => new RecordBatch(
-                    FixedSchema, new IArrowArray[] { new Int64Array.Builder().Append(1).Build() }, 1),
-                _ => _state.Bound!,
-            };
-            await responseStream.WriteAsync(batch).ConfigureAwait(false);
-        }
     }
 }
