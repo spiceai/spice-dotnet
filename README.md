@@ -1,8 +1,8 @@
 # Dotnet Spice SDK
 
 Dotnet SDK for Spice.ai.
-- Minimum supported version: .NET 8.0
-- Supports .NET Standard 2.0+, .NET 8.0, .NET 9.0, and .NET 10.0.
+- Supports the .NET versions that Microsoft supports: today, .NET 10 and .NET 11.
+- Includes a .NET Standard 2.0 build for other runtimes. That build cannot apply custom TLS certificates; see [Custom Connection Settings](#custom-connection-settings).
 - Asynchronous I/O.
 
 ## Install
@@ -41,12 +41,7 @@ var data = await client.SqlAsync("SELECT * FROM my_table LIMIT 10;");
 
 ##### Parameterized Queries with Positional Placeholders
 
-For queries with user input, use `SqlWithParamsAsync` with positional placeholders (`$1`, `$2`, etc.) instead of interpolating values into the SQL string. This uses the ADBC protocol and supports explicit type specification:
-
-> **Note**: The `SqlWithParamsAsync` method requires the ADBC FlightSQL driver to support prepared statements.
-> The pure C# driver (`Apache.Arrow.Adbc.Drivers.FlightSql`) currently does not implement `Prepare()`.
-> For full parameterized query support, the Go-based interop driver (`Apache.Arrow.Adbc.Drivers.Interop.FlightSql`)
-> is required. See the [Apache ADBC documentation](https://arrow.apache.org/adbc/) for more details.
+For queries with user input, use `SqlWithParamsAsync` with positional placeholders (`$1`, `$2`, etc.) instead of interpolating values into the SQL string. The query runs as a Flight SQL prepared statement over the same connection as `SqlAsync`, on every platform that .NET runs on, and supports explicit type specification:
 
 ```csharp
 using Spice;
@@ -111,6 +106,55 @@ var data = await client.SqlWithParamsAsync(
     true                       // Inferred as Boolean
 );
 ```
+
+#### Error Handling
+
+A query that fails throws `SpiceException`. `SqlAsync`, `SqlWithParamsAsync` and the async query methods throw it, and so does a read from one of their result streams when the stream breaks before its end.
+
+- `Status` is a `SpiceStatus` that says why the query failed.
+- `Message` is the message the runtime sent.
+- `InnerException` is the error of the underlying connection.
+
+```csharp
+using Spice;
+using Spice.Errors;
+
+using var client = new SpiceClientBuilder().Build();
+
+try
+{
+    var data = await client.SqlAsync("SELECT * FROM no_such_table");
+}
+catch (SpiceException e) when (e.Status == SpiceStatus.InvalidArgument)
+{
+    Console.WriteLine($"The runtime rejected the query: {e.Message}");
+}
+catch (SpiceException e) when (e.Status == SpiceStatus.Unavailable)
+{
+    Console.WriteLine($"The runtime could not be reached: {e.Message}");
+}
+```
+
+Each `SpiceStatus` has the name and the meaning of the [gRPC status code](https://grpc.io/docs/guides/status-codes/) the runtime reported. The ones you are most likely to see:
+
+| `SpiceStatus` | When |
+| --- | --- |
+| `InvalidArgument` | The runtime rejected the query: invalid SQL, an unknown table or column, or a missing parameter value. |
+| `FailedToAuthenticate` | The runtime did not accept the API key (gRPC `UNAUTHENTICATED`), or `Build()` could not sign in to Spice Cloud. |
+| `PermissionDenied` | The API key is valid but does not allow the operation. |
+| `Unavailable` | The runtime could not be reached, or is not serving requests. |
+| `ResourceExhausted` | A limit was exceeded, such as a rate limit or the size of a message. |
+| `Internal`, `Unknown` | The runtime reported an error of its own, or answered in a way the SDK could not use. |
+
+The other values are `Cancelled`, `DeadlineExceeded`, `NotFound`, `AlreadyExists`, `FailedPrecondition`, `Aborted`, `OutOfRange`, `Unimplemented` and `DataLoss`.
+
+Other failures use the standard .NET exceptions:
+
+- Cancelling a call or a read through its `CancellationToken` throws `OperationCanceledException`. Cancelling a read ends its stream. The reader that `SqlAsync` returns observes a token only until its first batch arrives.
+- An invalid argument, such as empty SQL or a parameter of a type that cannot be bound, throws `ArgumentException` before anything is sent.
+- The HTTP methods (`RefreshDatasetAsync`, `SearchAsync`, `GetRuntimeStatusAsync` and the others) throw `HttpRequestException` for a failed request and `JsonException` for a response they cannot read.
+
+`SqlAsync` and `SqlWithParamsAsync` repeat a call that fails with `Unavailable`, `DeadlineExceeded`, `Aborted`, `Internal` or `Unknown`, up to the number of times set with `WithMaxRetries` (3 by default), before they throw.
 
 #### Refresh Dataset
 
@@ -266,9 +310,11 @@ The Flight client accepts messages of up to 100 MiB, the same limit the runtime 
 The runtime sends each record batch as one message, so a batch of wide rows (nested columns, long strings) can be larger than gRPC's default of 4 MiB.
 
 For a runtime whose certificate is signed by a private CA, or one that requires client certificates (mTLS), pass
-the PEM files. On .NET 8 and later they apply to every call: `SqlAsync`, `SqlWithParamsAsync`, and the HTTP methods.
-On .NET Standard 2.0 only `SqlWithParamsAsync` uses them; `SqlAsync` and the HTTP methods use the system trust store
-and present no client certificate.
+the PEM files. On .NET 10 and later they apply to every call: `SqlAsync`, `SqlWithParamsAsync`, and the HTTP methods.
+
+The .NET Standard 2.0 build of the SDK cannot apply them. In that build `SqlWithParamsAsync` throws
+`NotSupportedException` when either is configured, and `SqlAsync` and the HTTP methods use the system trust store and
+present no client certificate. An application that targets .NET 8 or .NET 9 gets the .NET Standard 2.0 build.
 
 ```csharp
 using var mtlsClient = new SpiceClientBuilder()
