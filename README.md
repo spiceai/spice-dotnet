@@ -11,9 +11,15 @@ Dotnet SDK for Spice.ai.
 dotnet add package spiceai
 ```
 
-## Usage
+## Stability and Versioning
 
-<!-- NOTE: If you're changing the code examples below, make sure you update `tests/readme_test.rs`. -->
+`SpiceAI` follows [Semantic Versioning](https://semver.org). From 1.0.0, the public API is every public type and member of the package, and it changes incompatibly only in a new major version. Minor versions add to the API. Patch versions fix defects.
+
+Each pull request is checked against the last release with [.NET package validation](https://learn.microsoft.com/dotnet/fundamentals/apicompat/package-validation/overview), so a change that would break callers fails the build.
+
+To move from 0.5.x, see the [upgrade guide](https://github.com/spiceai/spice-dotnet/blob/trunk/docs/upgrade_guides/v1.0.0.md).
+
+## Usage
 
 ### Self-Hosted Spice Runtime
 
@@ -29,15 +35,27 @@ using var client = new SpiceClientBuilder().Build();
 
 #### Sql
 
-`SqlAsync` runs a query against the Flight endpoint and streams the results back synchronously:
+`SqlAsync` runs a query against the Flight endpoint and streams the results back as Arrow record batches:
 
 ```csharp
 using Spice;
 
 using var client = new SpiceClientBuilder().Build();
 
-var data = await client.SqlAsync("SELECT * FROM my_table LIMIT 10;");
+using var results = await client.SqlAsync("SELECT * FROM my_table LIMIT 10;");
+
+while (await results.ReadNextRecordBatchAsync() is { } batch)
+{
+    using (batch)
+    {
+        Console.WriteLine($"{batch.Length} rows, {batch.ColumnCount} columns");
+    }
+}
 ```
+
+`SqlAsync`, `SqlWithParamsAsync` and `AsyncQuery.GetResultsAsync` all return an `IArrowArrayStream` (from `Apache.Arrow.Ipc`). `Schema` describes the columns, and `ReadNextRecordBatchAsync` returns the next record batch, or `null` after the last one.
+
+`SqlAsync` reads each batch from the runtime when you ask for it, so a large result is not held in memory. Dispose the stream when you are done with it. Disposing it before the last batch cancels the call to the runtime.
 
 ##### Parameterized Queries with Positional Placeholders
 
@@ -55,14 +73,14 @@ using Spice.Params;
 using var client = new SpiceClientBuilder().Build();
 
 // Basic usage with type inference
-var data = await client.SqlWithParamsAsync(
+using var data = await client.SqlWithParamsAsync(
     "SELECT * FROM products WHERE id = $1 AND price >= $2",
     42,           // Inferred as Int32
     10.50         // Inferred as Double
 );
 
 // Read the results as Arrow data
-while (await data!.ReadNextRecordBatchAsync() is { } batch)
+while (await data.ReadNextRecordBatchAsync() is { } batch)
 {
     // Process batch...
 }
@@ -79,7 +97,7 @@ using Spice.Params;
 using var client = new SpiceClientBuilder().Build();
 
 // Explicitly typed parameters
-var data = await client.SqlWithParamsAsync(
+using var data = await client.SqlWithParamsAsync(
     "SELECT * FROM orders WHERE customer_id = $1 AND order_date >= $2 AND total > $3",
     Param.Int64(12345),                           // Explicit Int64
     Param.Date32(new DateTime(2024, 1, 1)),       // Date without time
@@ -104,13 +122,49 @@ var data = await client.SqlWithParamsAsync(
 You can mix inferred and explicit types in the same query:
 
 ```csharp
-var data = await client.SqlWithParamsAsync(
+using var data = await client.SqlWithParamsAsync(
     "SELECT * FROM users WHERE name = $1 AND age > $2 AND verified = $3",
     "John",                    // Inferred as String
     Param.Int16(18),           // Explicit Int16
     true                       // Inferred as Boolean
 );
 ```
+
+#### Cancellation
+
+Every `...Async` method takes a `CancellationToken`. Cancelling it throws `OperationCanceledException` and cancels the call to the runtime.
+
+```csharp
+using Spice;
+
+using var client = new SpiceClientBuilder().Build();
+using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+using var results = await client.SqlAsync("SELECT * FROM my_table", cts.Token);
+
+while (await results.ReadNextRecordBatchAsync(cts.Token) is { } batch)
+{
+    using (batch)
+    {
+        // Process batch...
+    }
+}
+```
+
+The token passed to `SqlAsync` covers starting the query: planning it, the wait between retries, and the wait for the result schema. Reading takes a token of its own. Cancelling a read cancels the call, so the stream cannot be read again.
+
+A token cannot follow a `params` array. To cancel a parameterized query, pass the parameters as a collection:
+
+```csharp
+using var data = await client.SqlWithParamsAsync(
+    "SELECT * FROM products WHERE id = $1 AND price >= $2",
+    new object?[] { 42, 10.50 },
+    cts.Token);
+```
+
+`QueryWithParamsAsync` has the same pair of overloads. A token passed after the values of a `params` call (`SqlWithParamsAsync(sql, 42, cts.Token)`) would bind as a third parameter, so both methods reject it with an `ArgumentException`.
+
+`SqlWithParamsAsync` runs through the ADBC driver, whose calls block and cannot be interrupted once they have started. Its token is checked before the driver prepares the statement, before it executes it, and while waiting to retry. Use `SqlAsync` for a query that has to stop the moment it is cancelled.
 
 #### Refresh Dataset
 
@@ -319,7 +373,7 @@ using var client = new SpiceClientBuilder()
     .WithSpiceCloud("API_KEY")
     .Build();
 
-var data = await client.SqlAsync("SELECT * FROM eth.recent_blocks LIMIT 10;");
+using var results = await client.SqlAsync("SELECT * FROM eth.recent_blocks LIMIT 10;");
 ```
 
 Use `SqlWithParamsAsync` with positional placeholders (`$1`, `$2`, etc.) for queries with user input — see [Parameterized Queries with Positional Placeholders](#parameterized-queries-with-positional-placeholders) above.
@@ -430,6 +484,11 @@ var query = await client.QueryAsync("SELECT * FROM taxi_trips");
 await query.WaitAsync();
 
 using var results = await query.GetResultsAsync();
+
+while (await results.ReadNextRecordBatchAsync() is { } batch)
+{
+    // Process batch...
+}
 ```
 
 `QueryWithParamsAsync` submits a parameterized query the same way, binding `$1`, `$2`,
@@ -450,7 +509,7 @@ using var client = new SpiceClientBuilder().Build();
 
 var result = await client.NsqlAsync(new NsqlRequest("top 5 customers by revenue"));
 
-Console.WriteLine(result.SQL);
+Console.WriteLine(result.Sql);
 foreach (var row in result.Data)
 {
     Console.WriteLine(row["customer_id"]);
@@ -462,23 +521,19 @@ var sql = await client.NsqlGenerateSqlAsync(new NsqlRequest("how many orders"));
 
 ### Memory Management
 
-The `SpiceClient` implements `IDisposable` and should be properly disposed to release network resources (gRPC channels, HTTP clients). Use the `using` statement or `using` declaration for automatic disposal:
+`SpiceClient` holds a gRPC channel, an HTTP client and, after the first parameterized query, a native driver connection. Create one client for the lifetime of the application, share it between threads, and dispose it when the application shuts down:
 
 ```csharp
-// Using statement (automatically disposes when scope exits)
-using (var client = new SpiceClientBuilder().WithSpiceCloud("API_KEY").Build())
-{
-    var data = await client.SqlAsync("SELECT * FROM tpch.customer LIMIT 10;");
-    // Process data...
-} // Client is disposed here
+using Spice;
 
-// Or using declaration (C# 8.0+)
+// Using declaration: the client is disposed at the end of the scope
 using var client = new SpiceClientBuilder().WithSpiceCloud("API_KEY").Build();
-var data = await client.SqlAsync("SELECT * FROM tpch.customer LIMIT 10;");
-// Client is disposed at end of scope
+
+// Each result is a stream of its own, and is disposed on its own
+using var results = await client.SqlAsync("SELECT * FROM tpch.customer LIMIT 10;");
 ```
 
-**Important**: Always dispose of `SpiceClient` instances to prevent resource leaks, especially in long-running applications or when creating multiple client instances.
+Each result stream holds an open call to the runtime until it is disposed or read to the end, and a record batch holds native memory until it is disposed. Dispose both.
 
 ## Documentation
 
