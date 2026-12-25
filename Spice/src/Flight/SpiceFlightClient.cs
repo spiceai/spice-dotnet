@@ -59,6 +59,12 @@ internal class SpiceFlightClient : IDisposable
     /// </summary>
     internal static readonly TimeSpan CloseStatementTimeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long a sign-in that carried no token in its headers may take to end. Without a bound,
+    /// a runtime that never ends it would hold <c>Build()</c> forever.
+    /// </summary>
+    internal static TimeSpan SignInCompletionTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
     private static GrpcChannelOptions GetGrpcChannelOptions(string? appId, string? apiKey, string? userAgent, bool useTls, string? tlsClientCertFile = null, string? tlsClientKeyFile = null, string? tlsRootCertFile = null, bool bearerAuth = false)
     {
         var options = new GrpcChannelOptions { MaxReceiveMessageSize = MaxReceiveMessageSize };
@@ -201,27 +207,27 @@ internal class SpiceFlightClient : IDisposable
     {
         var stream = new FlightClient(_channel).Handshake();
 
-        Metadata headers;
+        Metadata.Entry? token;
+        Exception? failure = null;
         try
         {
-            headers = await stream.ResponseHeadersAsync.ConfigureAwait(false);
+            var headers = await stream.ResponseHeadersAsync.ConfigureAwait(false);
+            token = headers.Get("authorization");
+            if (token == null)
+            {
+                // No token in the headers: the runtime has either refused the sign-in or sends
+                // the token in the trailers. Both are known only once the call has ended, so see
+                // it to its end. A call that failed ends with the status that says why.
+                token = await ReadTrailerTokenAsync(stream).ConfigureAwait(false);
+                if (token == null)
+                {
+                    token = TryGetTrailerToken(stream, out failure);
+                }
+            }
         }
         catch (RpcException ex)
         {
-            throw new SpiceException(
-                SpiceStatus.FailedToAuthenticate,
-                $"Failed to authenticate: {DescribeRpcFailure(ex)}",
-                ex);
-        }
-
-        // Trailers are only readable once the call has completed. Reading them
-        // eagerly throws InvalidOperationException on a handshake that failed,
-        // which masks the gRPC status that says what actually went wrong.
-        Exception? failure = null;
-        var token = headers.Get("authorization");
-        if (token == null)
-        {
-            token = TryGetTrailerToken(stream, out failure);
+            throw SignInFailure(ex);
         }
 
         if (token == null || _httpClient == null)
@@ -246,6 +252,48 @@ internal class SpiceFlightClient : IDisposable
     /// <returns>The token entry, or null</returns>
     internal static Metadata.Entry? TryGetTrailerToken(
         AsyncDuplexStreamingCall<FlightHandshakeRequest, FlightHandshakeResponse> stream,
+    /// <summary>
+    /// Sees a handshake that carried no token in its headers to its end, bounded by
+    /// <see cref="SignInCompletionTimeout"/>, and reads the token from its trailers.
+    /// </summary>
+    /// <returns>The token entry, or null when the call ended without one</returns>
+    /// <exception cref="RpcException">Thrown with the status of a handshake that failed</exception>
+    /// <exception cref="SpiceException">Thrown when the runtime does not end the handshake in time</exception>
+    private static async Task<Metadata.Entry?> ReadTrailerTokenAsync(
+        AsyncDuplexStreamingCall<FlightHandshakeRequest, FlightHandshakeResponse> stream)
+    {
+        using var bound = new CancellationTokenSource(SignInCompletionTimeout);
+        try
+        {
+            await stream.RequestStream.CompleteAsync().ConfigureAwait(false);
+            while (await stream.ResponseStream.MoveNext(bound.Token).ConfigureAwait(false))
+            {
+            }
+        }
+        catch (Exception ex) when (bound.IsCancellationRequested && ex is RpcException or OperationCanceledException)
+        {
+            stream.Dispose();
+            throw new SpiceException(
+                SpiceStatus.DeadlineExceeded,
+                $"Failed to sign in: the runtime sent no authorization token and did not end the sign-in within {SignInCompletionTimeout.TotalSeconds:0.###} seconds.",
+                ex);
+        }
+
+        return TryGetTrailerToken(stream, out _);
+    }
+
+    /// <summary>
+    /// Creates the exception for a handshake the transport reports as failed. Only a runtime
+    /// that refuses the key is <see cref="SpiceStatus.FailedToAuthenticate"/>; any other failure,
+    /// such as a runtime that cannot be reached, keeps its own status, as on every other call.
+    /// </summary>
+    private static SpiceException SignInFailure(RpcException ex)
+    {
+        var status = TransportErrors.ToSpiceStatus(ex.StatusCode);
+        var what = status == SpiceStatus.FailedToAuthenticate ? "Failed to authenticate" : "Failed to sign in";
+        return new SpiceException(status, $"{what}: {DescribeRpcFailure(ex)}", ex);
+    }
+
         out Exception? failure)
     {
         failure = null;

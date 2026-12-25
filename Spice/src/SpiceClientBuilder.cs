@@ -204,7 +204,9 @@ public class SpiceClientBuilder
     /// </summary>
     /// <returns>The current instance of <see cref="SpiceClient"/> for method chaining.</returns>
     /// <exception cref="Spice.Errors.SpiceException">
-    /// Thrown with <see cref="Spice.Errors.SpiceStatus.FailedToAuthenticate"/> when signing in to Spice Cloud fails
+    /// Thrown when signing in to Spice Cloud fails: with <see cref="Spice.Errors.SpiceStatus.FailedToAuthenticate"/>
+    /// when the key is refused, and otherwise with the status of what went wrong, such as
+    /// <see cref="Spice.Errors.SpiceStatus.Unavailable"/> when Spice Cloud cannot be reached
     /// </exception>
     /// <exception cref="System.ArgumentException">Thrown when the Flight address is not valid</exception>
     /// <exception cref="System.InvalidOperationException">

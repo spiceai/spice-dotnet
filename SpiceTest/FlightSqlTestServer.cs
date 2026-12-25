@@ -54,6 +54,10 @@ internal static class FlightSqlTestServer
     internal const string DoPutRpc = "DoPut";
     internal const string GetFlightInfoRpc = "GetFlightInfo";
     internal const string DoGetRpc = "DoGet";
+    internal const string HandshakeRpc = "Handshake";
+
+    /// <summary>The session token the server hands out when a client signs in.</summary>
+    internal const string SessionToken = "Bearer session-token";
 
     internal enum ResultKind
     {
@@ -63,6 +67,15 @@ internal static class FlightSqlTestServer
         Wide,
     }
 
+    /// <summary>How the server answers a client that signs in.</summary>
+    internal enum HandshakeKind
+    {
+        TokenInHeaders,
+        TokenInTrailers,
+        NoToken,
+        NoTokenAndNeverEnds,
+    }
+
     internal sealed record Call(string Rpc, string? Authorization, string? UserAgent);
 
     internal sealed class ServerState
@@ -70,6 +83,7 @@ internal static class FlightSqlTestServer
         public const int WideRows = 80_000;
 
         public ResultKind Result { get; init; } = ResultKind.EchoParameters;
+        public HandshakeKind Handshake { get; init; } = HandshakeKind.TokenInHeaders;
         public bool ReturnUpdatedHandle { get; init; }
 
         /// <summary>Fail the named call with this status as soon as it arrives.</summary>
@@ -365,6 +379,30 @@ internal static class FlightSqlTestServer
             if (_state.ReturnUpdatedHandle)
             {
                 await responseStream.WriteAsync(new FlightPutResult(HandleMessage(UpdatedHandle))).ConfigureAwait(false);
+            }
+        }
+
+        public override async Task Handshake(IAsyncStreamReader<FlightHandshakeRequest> requestStream,
+            IAsyncStreamWriter<FlightHandshakeResponse> responseStream, ServerCallContext context)
+        {
+            Begin(HandshakeRpc, context);
+            switch (_state.Handshake)
+            {
+                case HandshakeKind.TokenInHeaders:
+                    await context.WriteResponseHeadersAsync(new Metadata { { "authorization", SessionToken } })
+                        .ConfigureAwait(false);
+                    break;
+                case HandshakeKind.TokenInTrailers:
+                    await context.WriteResponseHeadersAsync(new Metadata()).ConfigureAwait(false);
+                    context.ResponseTrailers.Add("authorization", SessionToken);
+                    break;
+                case HandshakeKind.NoToken:
+                    await context.WriteResponseHeadersAsync(new Metadata()).ConfigureAwait(false);
+                    break;
+                default:
+                    await context.WriteResponseHeadersAsync(new Metadata()).ConfigureAwait(false);
+                    await Task.Delay(Timeout.Infinite, context.CancellationToken).ConfigureAwait(false);
+                    break;
             }
         }
 
