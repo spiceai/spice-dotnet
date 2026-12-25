@@ -1,0 +1,161 @@
+/*
+Copyright 2026 The Spice.ai OSS Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
+using Spice;
+using static SpiceTest.FlightSqlTestServer;
+
+namespace SpiceTest;
+
+/// <summary>
+/// A client that asks for TLS must not connect without it. Asking for TLS means
+/// <c>WithTls()</c>, <c>WithTlsRootCertificate</c> or <c>WithTlsClientCertificate</c>; an address
+/// passed to <c>WithFlightAddress</c> or <c>WithHttpAddress</c> that names a scheme without TLS
+/// contradicts that, and <c>Build()</c> refuses the pair instead of connecting in plaintext.
+/// </summary>
+[TestFixture]
+public class TlsAddressConsistencyTest
+{
+    private static readonly string[] TlsSettings = { "WithTls", "WithTlsRootCertificate", "WithTlsClientCertificate" };
+
+    private static SpiceClientBuilder Apply(SpiceClientBuilder builder, string setting, TestPki pki) => setting switch
+    {
+        "WithTls" => builder.WithTls(),
+        "WithTlsRootCertificate" => builder.WithTlsRootCertificate(pki.CaCertFile),
+        _ => builder.WithTlsClientCertificate(pki.ClientCertFile, pki.ClientKeyFile),
+    };
+
+    [TestCaseSource(nameof(TlsSettings))]
+    public async Task TlsAskedFor_WithAPlaintextFlightAddress_IsRefusedAtBuild(string setting)
+    {
+        using var pki = new TestPki();
+        var state = new ServerState { Result = ResultKind.Fixed };
+        await using var app = await StartServerAsync(state);
+        var address = FlightAddress(app);
+
+        // Either order: the setting before the address, and after it.
+        var settingFirst = Apply(new SpiceClientBuilder(), setting, pki).WithFlightAddress(address);
+        var addressFirst = Apply(new SpiceClientBuilder().WithFlightAddress(address), setting, pki);
+
+        foreach (var builder in new[] { settingFirst, addressFirst })
+        {
+            var thrown = Assert.Throws<InvalidOperationException>(() =>
+            {
+                using var client = builder.Build();
+                // Without the refusal the query below runs, over a connection without TLS.
+                client.SqlAsync("SELECT 1").GetAwaiter().GetResult().Dispose();
+            });
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(thrown!.Message, Does.Contain(address));
+                Assert.That(thrown.Message, Does.Contain("TLS"));
+            });
+        }
+
+        Assert.That(state.Calls, Is.Empty, "nothing may be sent without TLS");
+    }
+
+    [TestCaseSource(nameof(TlsSettings))]
+    public void TlsAskedFor_WithAPlaintextFlightAddress_IsRefusedAtBuild_WithAnApiKeyToo(string setting)
+    {
+        using var pki = new TestPki();
+        var builder = Apply(new SpiceClientBuilder().WithFlightAddress("grpc://127.0.0.1:50051"), setting, pki)
+            .WithApiKey("plain-key");
+
+        var thrown = Assert.Throws<InvalidOperationException>(() => builder.Build().Dispose());
+
+        Assert.That(thrown!.Message, Does.Contain("grpc://127.0.0.1:50051"));
+    }
+
+    [TestCaseSource(nameof(TlsSettings))]
+    public void TlsAskedFor_WithAPlaintextHttpAddress_IsRefusedAtBuild(string setting)
+    {
+        using var pki = new TestPki();
+        var builder = Apply(
+            new SpiceClientBuilder()
+                .WithFlightAddress("grpc+tls://127.0.0.1:50051")
+                .WithHttpAddress("http://127.0.0.1:8090"),
+            setting,
+            pki);
+
+        var thrown = Assert.Throws<InvalidOperationException>(() => builder.Build().Dispose());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.Message, Does.Contain("http://127.0.0.1:8090"));
+            Assert.That(thrown.Message, Does.Contain("TLS"));
+        });
+    }
+
+    [TestCaseSource(nameof(TlsSettings))]
+    public void TlsAskedFor_WithTlsAddresses_Builds(string setting)
+    {
+        using var pki = new TestPki();
+        var builder = Apply(
+            new SpiceClientBuilder()
+                .WithFlightAddress("grpc+tls://127.0.0.1:50051")
+                .WithHttpAddress("https://127.0.0.1:8090"),
+            setting,
+            pki);
+
+        Assert.DoesNotThrow(() => builder.Build().Dispose());
+    }
+
+    // An address without a scheme takes its scheme from the TLS setting, so there is nothing to contradict.
+    [Test]
+    public void TlsAskedFor_WithAFlightAddressWithoutAScheme_Builds()
+    {
+        Assert.DoesNotThrow(() => new SpiceClientBuilder().WithFlightAddress("127.0.0.1:50051").WithTls().Build().Dispose());
+    }
+
+    // The addresses the caller did not set stay at the SDK's local defaults, which are
+    // plaintext. A client that sets one address and asks for TLS is not refused for the other.
+    [Test]
+    public void TlsAskedFor_WithOnlyOneAddressSet_Builds()
+    {
+        using var pki = new TestPki();
+
+        Assert.Multiple(() =>
+        {
+            Assert.DoesNotThrow(() => new SpiceClientBuilder()
+                .WithHttpAddress("https://127.0.0.1:8090")
+                .WithTlsRootCertificate(pki.CaCertFile)
+                .Build()
+                .Dispose());
+            Assert.DoesNotThrow(() => new SpiceClientBuilder()
+                .WithFlightAddress("grpc+tls://127.0.0.1:50051")
+                .WithTlsRootCertificate(pki.CaCertFile)
+                .Build()
+                .Dispose());
+        });
+    }
+
+    [Test]
+    public void PlaintextAddresses_WithoutAnyTlsSetting_Build()
+    {
+        Assert.DoesNotThrow(() => new SpiceClientBuilder()
+            .WithFlightAddress("grpc://127.0.0.1:50051")
+            .WithHttpAddress("http://127.0.0.1:8090")
+            .Build()
+            .Dispose());
+    }
+}

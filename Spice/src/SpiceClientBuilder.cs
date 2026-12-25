@@ -37,7 +37,9 @@ public class SpiceClientBuilder
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
     /// <remarks>
     /// Accepts <c>grpc://</c>, <c>grpc+tcp://</c>, <c>grpc+tls://</c>, <c>http://</c>, and <c>https://</c>
-    /// addresses. <c>grpc+tls://</c> and <c>https://</c> connect over TLS.
+    /// addresses. <c>grpc+tls://</c> and <c>https://</c> connect over TLS. An address without a
+    /// scheme connects over TLS when TLS is asked for. An address with a scheme that has no TLS
+    /// contradicts a TLS setting: <see cref="Build"/> refuses that pair.
     /// </remarks>
     /// <exception cref="System.ArgumentException">Thrown when flightAddress is null or whitespace, or uses an unsupported scheme.</exception>
     public SpiceClientBuilder WithFlightAddress(string flightAddress)
@@ -50,6 +52,7 @@ public class SpiceClientBuilder
         // Validate the scheme up front so a bad address fails here rather than in Build().
         FlightAddress.Normalize(flightAddress, _spiceClient.UseTls, out _);
         _spiceClient.FlightAddress = flightAddress;
+        _spiceClient.FlightAddressSetByCaller = true;
         return this;
     }
 
@@ -58,6 +61,10 @@ public class SpiceClientBuilder
     /// </summary>
     /// <param name="httpAddress">HTTP address for runtime operations</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
+    /// <remarks>
+    /// An <c>https://</c> address connects over TLS. An <c>http://</c> address contradicts a TLS
+    /// setting: <see cref="Build"/> refuses that pair.
+    /// </remarks>
     /// <exception cref="System.ArgumentException">Thrown when httpAddress is null or whitespace.</exception>
     public SpiceClientBuilder WithHttpAddress(string httpAddress)
     {
@@ -67,6 +74,7 @@ public class SpiceClientBuilder
         ThrowHelper.ThrowIfNullOrWhiteSpace(httpAddress, nameof(httpAddress));
 #endif
         _spiceClient.HttpAddress = httpAddress;
+        _spiceClient.HttpAddressSetByCaller = true;
         return this;
     }
 
@@ -154,6 +162,12 @@ public class SpiceClientBuilder
     /// <summary>
     /// Sets whether to use TLS for connections.
     /// </summary>
+    /// <remarks>
+    /// With TLS asked for, here or by configuring a TLS certificate, <see cref="Build"/> refuses an
+    /// address passed to <see cref="WithFlightAddress"/> or <see cref="WithHttpAddress"/> whose
+    /// scheme has no TLS, instead of connecting without it. An address that is not set stays at its
+    /// default and is not checked.
+    /// </remarks>
     /// <param name="useTls">Whether to use TLS (true) or plaintext (false)</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
     public SpiceClientBuilder WithTls(bool useTls = true)
@@ -210,7 +224,9 @@ public class SpiceClientBuilder
     /// </exception>
     /// <exception cref="System.ArgumentException">Thrown when the Flight address is not valid</exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when only one of the TLS client certificate and its key is configured
+    /// Thrown when only one of the TLS client certificate and its key is configured, and when TLS
+    /// is asked for while an address passed to <see cref="WithFlightAddress"/> or
+    /// <see cref="WithHttpAddress"/> names a scheme without TLS
     /// </exception>
     /// <exception cref="System.NotSupportedException">
     /// Thrown by the .NET Standard 2.0 build of the SDK when a custom TLS root certificate or a TLS

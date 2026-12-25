@@ -92,6 +92,12 @@ public class SpiceClient : IDisposable
     /// </summary>
     public string? TlsRootCertFile { get; internal set; }
 
+    /// <summary>Whether <see cref="FlightAddress"/> was passed to the builder, as opposed to the default.</summary>
+    internal bool FlightAddressSetByCaller { get; set; }
+
+    /// <summary>Whether <see cref="HttpAddress"/> was passed to the builder, as opposed to the default.</summary>
+    internal bool HttpAddressSetByCaller { get; set; }
+
     private SpiceFlightClient? FlightClient { get; set; }
     private SpiceHttpClient? HttpClient { get; set; }
 
@@ -122,6 +128,24 @@ public class SpiceClient : IDisposable
 
         var flightAddress = Common.FlightAddress.Normalize(FlightAddress, UseTls, out var schemeRequiresTls);
         var useTls = UseTls || schemeRequiresTls;
+
+        // The caller asked for TLS and also passed an address whose scheme has none. Connecting
+        // would go without TLS, and without the certificates the caller configured, so refuse.
+        var tlsAskedFor = UseTls || TlsRootCertFile != null || hasCert || hasKey;
+        if (tlsAskedFor && FlightAddressSetByCaller && !schemeRequiresTls)
+        {
+            throw new InvalidOperationException(
+                $"TLS is asked for, but the Flight address '{FlightAddress}' does not use TLS. " +
+                "Use grpc+tls:// or https://, or remove the TLS settings.");
+        }
+
+        if (tlsAskedFor && HttpAddressSetByCaller &&
+            HttpAddress.TrimStart().StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"TLS is asked for, but the HTTP address '{HttpAddress}' does not use TLS. " +
+                "Use https://, or remove the TLS settings.");
+        }
         var bearerAuth = UseBearerAuth;
 
         FlightClient = new SpiceFlightClient(flightAddress, MaxRetries, AppId, ApiKey, UserAgent, useTls, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile, bearerAuth);
