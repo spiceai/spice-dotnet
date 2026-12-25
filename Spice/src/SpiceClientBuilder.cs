@@ -165,6 +165,10 @@ public class SpiceClientBuilder
     /// <summary>
     /// Sets the paths to PEM-encoded client certificate and key files for mTLS.
     /// </summary>
+    /// <remarks>
+    /// The .NET Standard 2.0 build of the SDK cannot apply a client certificate:
+    /// <see cref="Build"/> throws <see cref="NotSupportedException"/> there when this is set.
+    /// </remarks>
     /// <param name="certFile">Path to the client certificate PEM file.</param>
     /// <param name="keyFile">Path to the client private key PEM file.</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
@@ -179,6 +183,13 @@ public class SpiceClientBuilder
     /// <summary>
     /// Sets the path to a PEM-encoded CA certificate file for server verification.
     /// </summary>
+    /// <remarks>
+    /// The CA becomes the only trust anchor for the Flight and HTTP connections: the system
+    /// certificate store is not used. The server's certificate must chain to this CA and must be
+    /// issued for the host in the address.
+    /// The .NET Standard 2.0 build of the SDK cannot apply a custom root:
+    /// <see cref="Build"/> throws <see cref="NotSupportedException"/> there when this is set.
+    /// </remarks>
     /// <param name="caFile">Path to the CA certificate PEM file.</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
     public SpiceClientBuilder WithTlsRootCertificate(string caFile)
@@ -198,6 +209,10 @@ public class SpiceClientBuilder
     /// <exception cref="System.ArgumentException">Thrown when the Flight address is not valid</exception>
     /// <exception cref="System.InvalidOperationException">
     /// Thrown when only one of the TLS client certificate and its key is configured
+    /// </exception>
+    /// <exception cref="System.NotSupportedException">
+    /// Thrown by the .NET Standard 2.0 build of the SDK when a custom TLS root certificate or a TLS
+    /// client certificate is configured: that build cannot apply them
     /// </exception>
     public SpiceClient Build()
     {

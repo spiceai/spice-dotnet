@@ -36,7 +36,7 @@ namespace SpiceTest;
 /// <summary>
 /// Runs the netstandard2.0 build of the SDK on a current runtime: queries, parameter binding,
 /// errors and the user agent work as in the other builds, and custom TLS certificates, which
-/// this build cannot apply, are refused by a parameterized query instead of being dropped
+/// this build cannot apply, are refused when the client is built instead of being dropped
 /// without a word.
 /// </summary>
 [TestFixture]
@@ -144,64 +144,60 @@ public class NetStandardBuildTest
         });
     }
 
+    // This build has no code that applies a custom root or a client certificate. Building a
+    // client with one would give a connection the caller did not ask for, so Build() refuses.
     [Test]
-    public async Task ParameterizedQuery_WithACustomRootCertificate_IsRefusedBeforeAnythingIsSent()
+    public void Build_WithACustomRootCertificate_IsRefused()
     {
         using var pki = new TestPki();
-        var state = new ServerState();
-        await using var app = await StartServerAsync(state, pki.ServerCert);
-        using var client = new SpiceClientBuilder()
-            .WithFlightAddress(FlightAddress(app, tls: true))
-            .WithTlsRootCertificate(pki.CaCertFile)
-            .WithMaxRetries(0)
-            .Build();
+        var builder = new SpiceClientBuilder()
+            .WithFlightAddress("grpc+tls://127.0.0.1:50051")
+            .WithTlsRootCertificate(pki.CaCertFile);
 
-        var thrown = Assert.Throws<NotSupportedException>(() => client.SqlWithParamsAsync("SELECT $1", 1L));
+        var thrown = Assert.Throws<NotSupportedException>(() => builder.Build());
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(thrown!.Message, Does.Contain("WithTlsRootCertificate"));
-            Assert.That(state.Calls, Is.Empty);
-        });
+        Assert.That(thrown!.Message, Does.Contain("WithTlsRootCertificate"));
     }
 
     [Test]
-    public async Task ParameterizedQuery_WithAClientCertificate_IsRefusedBeforeAnythingIsSent()
+    public void Build_WithAClientCertificate_IsRefused()
     {
         using var pki = new TestPki();
-        var state = new ServerState();
-        await using var app = await StartServerAsync(state);
-        using var client = new SpiceClientBuilder()
-            .WithFlightAddress(FlightAddress(app))
-            .WithTlsClientCertificate(pki.ClientCertFile, pki.ClientKeyFile)
-            .WithMaxRetries(0)
-            .Build();
+        var builder = new SpiceClientBuilder()
+            .WithFlightAddress("grpc+tls://127.0.0.1:50051")
+            .WithTlsClientCertificate(pki.ClientCertFile, pki.ClientKeyFile);
 
-        var thrown = Assert.Throws<NotSupportedException>(() => client.SqlWithParamsAsync("SELECT $1", 1L));
+        var thrown = Assert.Throws<NotSupportedException>(() => builder.Build());
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(thrown!.Message, Does.Contain("WithTlsClientCertificate"));
-            Assert.That(state.Calls, Is.Empty);
-        });
+        Assert.That(thrown!.Message, Does.Contain("WithTlsClientCertificate"));
     }
 
     [Test]
-    public async Task OverTls_AServerWithAPrivateRootIsNotTrusted_EvenWhenThatRootIsConfigured()
+    public void Build_WithACustomRootCertificate_IsRefused_ForAnHttpOnlyClientToo()
     {
-        // This build does not apply WithTlsRootCertificate. What matters is the direction in
-        // which a query that still runs fails: the connection is refused, never made without
-        // verification.
+        using var pki = new TestPki();
+        var builder = new SpiceClientBuilder()
+            .WithHttpAddress("https://127.0.0.1:8090")
+            .WithTlsRootCertificate(pki.CaCertFile);
+
+        Assert.Throws<NotSupportedException>(() => builder.Build());
+    }
+
+    [Test]
+    public async Task OverTls_AServerWithAPrivateRootIsNotTrusted()
+    {
+        // Without a custom root, this build verifies the server against the system trust
+        // store, like the other builds: a server with a private root is refused.
         using var pki = new TestPki();
         var state = new ServerState { Result = ResultKind.Fixed };
         await using var app = await StartServerAsync(state, pki.ServerCert);
         using var client = new SpiceClientBuilder()
             .WithFlightAddress(FlightAddress(app, tls: true))
-            .WithTlsRootCertificate(pki.CaCertFile)
             .WithMaxRetries(0)
             .Build();
 
         Assert.ThrowsAsync<SpiceException>(async () => await client.SqlAsync("SELECT 1"));
+        Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 1L));
 
         Assert.That(state.Calls, Is.Empty);
     }

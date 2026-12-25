@@ -74,18 +74,22 @@ public class SpiceClient : IDisposable
     /// <summary>
     /// Gets or sets the path to a PEM-encoded client certificate file for mTLS.
     /// Must be used together with <see cref="TlsClientKeyFile"/>.
+    /// Not supported by the .NET Standard 2.0 build of the SDK.
     /// </summary>
     public string? TlsClientCertFile { get; internal set; }
 
     /// <summary>
     /// Gets or sets the path to a PEM-encoded client private key file for mTLS.
     /// Must be used together with <see cref="TlsClientCertFile"/>.
+    /// Not supported by the .NET Standard 2.0 build of the SDK.
     /// </summary>
     public string? TlsClientKeyFile { get; internal set; }
 
     /// <summary>
     /// Gets or sets the path to a PEM-encoded CA certificate file for server verification.
-    /// When set, this CA is used instead of the system certificate store.
+    /// When set, this CA is the only trust anchor: the system certificate store is not used, and
+    /// the server's certificate must chain to this CA and be issued for the host in the address.
+    /// Not supported by the .NET Standard 2.0 build of the SDK.
     /// </summary>
     public string? TlsRootCertFile { get; internal set; }
 
@@ -95,6 +99,18 @@ public class SpiceClient : IDisposable
 
     internal void Init()
     {
+#if !NET8_0_OR_GREATER
+        // This build has no code that applies custom certificates to a connection. A client
+        // built without them would connect in a way the caller did not ask for, so refuse.
+        if (TlsRootCertFile != null || TlsClientCertFile != null || TlsClientKeyFile != null)
+        {
+            throw new NotSupportedException(
+                "The .NET Standard 2.0 build of the Spice SDK cannot apply a custom TLS root certificate or a TLS " +
+                "client certificate. Target net10.0 or later to use WithTlsRootCertificate and " +
+                "WithTlsClientCertificate, or remove the setting to verify the server against the system trust store.");
+        }
+#endif
+
         // Validate that client cert and key are either both set or both unset
         bool hasCert = !string.IsNullOrEmpty(TlsClientCertFile);
         bool hasKey = !string.IsNullOrEmpty(TlsClientKeyFile);
@@ -195,10 +211,6 @@ public class SpiceClient : IDisposable
     /// <exception cref="System.OperationCanceledException">
     /// Thrown by a read from the returned stream when the token passed to that read is cancelled
     /// </exception>
-    /// <exception cref="System.NotSupportedException">
-    /// Thrown by the .NET Standard 2.0 build of the SDK when a custom TLS root certificate or a TLS
-    /// client certificate is configured: that build cannot apply them
-    /// </exception>
     public Task<IArrowArrayStream?> SqlWithParamsAsync(string sql, params object?[] parameters)
     {
 #if NET8_0_OR_GREATER
@@ -218,19 +230,6 @@ public class SpiceClient : IDisposable
             throw new ArgumentNullException(
                 nameof(parameters), "Pass a null value as (object?)null, or call SqlAsync for a query without parameters.");
         }
-
-#if !NET8_0_OR_GREATER
-        // This build has no code that applies custom certificates to the connection. Sending a
-        // parameterized query without them would run it over a connection the caller did not
-        // ask for, so refuse.
-        if (TlsRootCertFile != null || TlsClientCertFile != null || TlsClientKeyFile != null)
-        {
-            throw new NotSupportedException(
-                "The .NET Standard 2.0 build of the Spice SDK cannot apply a custom TLS root certificate or a TLS " +
-                "client certificate, so it does not run parameterized queries when one is configured. Target " +
-                "net10.0 or later to use WithTlsRootCertificate and WithTlsClientCertificate.");
-        }
-#endif
 
         var parameterBatch = parameters.Length > 0 ? ParameterBatch.CreateParameterBatch(parameters) : null;
         return FlightClient.SqlWithParamsAsync(sql, parameterBatch);
