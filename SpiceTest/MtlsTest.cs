@@ -29,6 +29,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using NUnit.Framework;
 using Spice;
+using Spice.Errors;
 using Spice.Search;
 
 namespace SpiceTest;
@@ -191,7 +192,7 @@ public class MtlsTest
     {
         using var pki = new TestPki();
 
-        Assert.ThrowsAsync<HttpRequestException>(async () =>
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () =>
         {
             await using var server = new MtlsTestServer(pki.ServerCert, pki.CaCert, requireClientCert: true);
 
@@ -202,6 +203,8 @@ public class MtlsTest
 
             await client.SearchAsync(new SearchRequest("test"));
         });
+
+        Assert.That(thrown!.Status, Is.EqualTo(SpiceStatus.Unavailable));
     }
 
     [Test]
@@ -231,7 +234,13 @@ public class MtlsTest
             .WithTlsRootCertificate(pki.CaCertFile)
             .Build();
 
-        Assert.ThrowsAsync<HttpRequestException>(async () => await client.SearchAsync(new SearchRequest("test")));
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.SearchAsync(new SearchRequest("test")));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.Status, Is.EqualTo(SpiceStatus.Unavailable));
+            Assert.That(thrown.InnerException, Is.InstanceOf<HttpRequestException>());
+        });
     }
 
     [Test]

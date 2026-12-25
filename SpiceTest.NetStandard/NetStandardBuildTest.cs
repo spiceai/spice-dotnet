@@ -20,15 +20,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+using System.Net;
 using System.Reflection;
 using System.Runtime.Versioning;
 using Apache.Arrow;
 using Apache.Arrow.Types;
 using Grpc.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 using Spice;
 using Spice.Errors;
 using Spice.Params;
+using Spice.Search;
 using static SpiceTest.FlightSqlTestServer;
 
 namespace SpiceTest;
@@ -142,6 +148,40 @@ public class NetStandardBuildTest
             Assert.Catch<ArgumentException>(() => client.SqlWithParamsAsync("SELECT $1", new TimeOnly(1, 2, 3)));
             Assert.Catch<ArgumentException>(() => client.SqlWithParamsAsync("SELECT $1", (Half)1.5f));
         });
+    }
+
+    // HttpRequestException carries no status code in this build, so the status has to come from
+    // the response itself.
+    [TestCase(403, SpiceStatus.PermissionDenied)]
+    [TestCase(404, SpiceStatus.NotFound)]
+    [TestCase(503, SpiceStatus.Unavailable)]
+    public async Task AFailedHttpRequest_ThrowsSpiceException_WithTheStatusOfTheHttpStatus(int httpStatus, SpiceStatus expected)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
+        await using var app = builder.Build();
+        app.Map("/{**path}", () => Results.Text("{\"error\":\"the runtime's own words\"}", "application/json", statusCode: httpStatus));
+        await app.StartAsync();
+        using var client = new SpiceClientBuilder().WithHttpAddress(app.Urls.First()).Build();
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.SearchAsync(new SearchRequest("text")));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.Status, Is.EqualTo(expected));
+            Assert.That(thrown.Message, Does.Contain("the runtime's own words"));
+        });
+    }
+
+    [Test]
+    public void AnHttpRequestToARuntimeThatCannotBeReached_ThrowsSpiceException_Unavailable()
+    {
+        using var client = new SpiceClientBuilder().WithHttpAddress("http://127.0.0.1:1").Build();
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.GetRuntimeStatusAsync());
+
+        Assert.That(thrown!.Status, Is.EqualTo(SpiceStatus.Unavailable));
     }
 
     // This build has no code that applies a custom root or a client certificate. Building a
