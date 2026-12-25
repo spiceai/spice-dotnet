@@ -81,6 +81,12 @@ internal static class FlightSqlTestServer
         /// <summary>Send one batch of the result, then keep the stream open until the client goes away.</summary>
         public bool HoldAfterFirstBatch { get; init; }
 
+        /// <summary>How many times to send the result batch.</summary>
+        public int Batches { get; init; } = 1;
+
+        /// <summary>End the result stream without sending anything, not even a schema.</summary>
+        public bool EmptyResultStream { get; init; }
+
         /// <summary>Answer CreatePreparedStatement with bytes that are not a Flight SQL message.</summary>
         public bool MalformedCreateResult { get; init; }
 
@@ -400,6 +406,11 @@ internal static class FlightSqlTestServer
             ServerCallContext context)
         {
             Begin(DoGetRpc, context);
+            if (_state.EmptyResultStream)
+            {
+                return;
+            }
+
             var batch = _state.Result switch
             {
                 ResultKind.Wide => WideBatch.Value,
@@ -407,6 +418,10 @@ internal static class FlightSqlTestServer
                 _ => _state.Bound ?? BuildFixedBatch(),
             };
             await responseStream.WriteAsync(batch).ConfigureAwait(false);
+            for (var sent = 1; sent < _state.Batches; sent++)
+            {
+                await responseStream.WriteAsync(batch).ConfigureAwait(false);
+            }
 
             if (_state.FailAfterFirstBatch is { } failure)
             {

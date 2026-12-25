@@ -67,11 +67,19 @@ public class NetStandardBuildTest
         using var client = new SpiceClientBuilder().WithFlightAddress(FlightAddress(app)).WithMaxRetries(0).Build();
 
         using var reader = await client.SqlAsync("SELECT 1");
-        Assert.That(await reader.MoveNext(CancellationToken.None), Is.True);
+        var values = new List<long?>();
+        await foreach (var batch in reader)
+        {
+            using (batch)
+            {
+                values.Add(((Int64Array)batch.Column(0)).GetValue(0));
+            }
+        }
 
         Assert.Multiple(() =>
         {
-            Assert.That(((Int64Array)reader.Current.Column(0)).GetValue(0), Is.EqualTo(1L));
+            Assert.That(reader.Schema.FieldsList.Select(f => f.Name).Single(), Is.EqualTo("one"));
+            Assert.That(values.Single(), Is.EqualTo(1L));
             Assert.That(state.Calls.Select(c => c.UserAgent), Has.All.Matches(SdkUserAgentFirst));
         });
     }

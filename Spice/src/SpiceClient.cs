@@ -20,7 +20,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-using Apache.Arrow.Flight.Client;
 using Apache.Arrow.Ipc;
 using Spice.Config;
 using Spice.Datasets;
@@ -147,7 +146,10 @@ public class SpiceClient : IDisposable
     /// runtime and poll for completion, which requires the runtime to be running in
     /// distributed/scheduler mode.
     /// </remarks>
-    /// <returns>A task representing asynchronus operation, with a result of type <see cref="FlightClientRecordBatchStreamReader"/></returns>
+    /// <returns>
+    /// The result as a <see cref="QueryResultReader"/>: read it with <c>await foreach</c> or with
+    /// <see cref="QueryResultReader.ReadNextRecordBatchAsync"/>, and dispose it when done
+    /// </returns>
     /// <param name="sql">SQL to be executed against Spice</param>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
     /// <exception cref="Spice.Errors.SpiceException">
@@ -155,7 +157,10 @@ public class SpiceClient : IDisposable
     /// throws it as well when the stream breaks before its end. <see cref="Spice.Errors.SpiceException.Status"/>
     /// says why.
     /// </exception>
-    public Task<FlightClientRecordBatchStreamReader> SqlAsync(string sql)
+    /// <exception cref="System.OperationCanceledException">
+    /// Thrown by a read from the returned stream when the token passed to that read is cancelled
+    /// </exception>
+    public Task<QueryResultReader> SqlAsync(string sql)
     {
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -200,7 +205,11 @@ public class SpiceClient : IDisposable
     /// </remarks>
     /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
     /// <param name="parameters">The parameter values (can be plain values or Param instances)</param>
-    /// <returns>A task representing the asynchronous operation, with an IArrowArrayStream result</returns>
+    /// <returns>
+    /// The result as a <see cref="QueryResultReader"/>, the type <see cref="SqlAsync"/> returns:
+    /// read it with <c>await foreach</c> or with <see cref="QueryResultReader.ReadNextRecordBatchAsync"/>,
+    /// and dispose it when done, which also closes the prepared statement
+    /// </returns>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty, when the parameter array itself is null, or when a parameter has a type that cannot be bound</exception>
     /// <exception cref="System.InvalidOperationException">Thrown when the client is not initialized</exception>
     /// <exception cref="Spice.Errors.SpiceException">
@@ -211,7 +220,7 @@ public class SpiceClient : IDisposable
     /// <exception cref="System.OperationCanceledException">
     /// Thrown by a read from the returned stream when the token passed to that read is cancelled
     /// </exception>
-    public Task<IArrowArrayStream?> SqlWithParamsAsync(string sql, params object?[] parameters)
+    public Task<QueryResultReader> SqlWithParamsAsync(string sql, params object?[] parameters)
     {
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);

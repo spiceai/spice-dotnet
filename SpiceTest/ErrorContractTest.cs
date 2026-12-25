@@ -156,10 +156,12 @@ public class ErrorContractTest
         using var client = ClientFor(app);
 
         using var reader = await client.SqlAsync("SELECT 1");
-        Assert.That(await reader.MoveNext(CancellationToken.None), Is.True);
-        Assert.That(reader.Current.Length, Is.EqualTo(1));
+        using (var first = await reader.ReadNextRecordBatchAsync())
+        {
+            Assert.That(first!.Length, Is.EqualTo(1));
+        }
 
-        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await reader.MoveNext(CancellationToken.None));
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await reader.ReadNextRecordBatchAsync());
 
         AssertCarries(thrown, SpiceStatus.DataLoss, StatusCode.DataLoss, "stream broke after one batch");
     }
@@ -255,7 +257,7 @@ public class ErrorContractTest
         var callCancellation = new CancellationTokenSource();
         callCancellation.Dispose();
 
-        Assert.DoesNotThrow(() => Spice.Flight.PreparedStatementStream.CancelCall(callCancellation));
+        Assert.DoesNotThrow(() => Spice.Query.QueryResultReader.CancelCall(callCancellation));
     }
 
     // Closing a prepared statement is a courtesy. A runtime that never answers the close must
@@ -305,7 +307,87 @@ public class ErrorContractTest
 
         using var reader = await client.SqlAsync("SELECT 1");
 
-        Assert.CatchAsync<OperationCanceledException>(async () => await reader.MoveNext(cancellation.Token));
+        var thrown = Assert.CatchAsync<OperationCanceledException>(
+            async () => await reader.ReadNextRecordBatchAsync(cancellation.Token));
+        Assert.That(thrown, Is.Not.InstanceOf<SpiceException>());
+    }
+
+    // The reader of the Flight library looks at the token of a read only until the first batch
+    // has arrived, so a caller that cancels later keeps receiving batches. The stream SqlAsync
+    // returns must stop.
+    [Test]
+    public async Task SqlAsync_StopsReading_OnceTheTokenIsCancelled()
+    {
+        var state = new ServerState { Result = ResultKind.Fixed, Batches = 50 };
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+        using var cancellation = new CancellationTokenSource();
+
+        using var result = await client.SqlAsync("SELECT 1");
+        var batches = 0;
+        Assert.CatchAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var batch in result.WithCancellation(cancellation.Token))
+            {
+                batch.Dispose();
+                batches++;
+                cancellation.Cancel();
+            }
+        });
+
+        Assert.That(batches, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task SqlAsync_CancelledWhileAReadIsWaiting_ThrowsOperationCanceled()
+    {
+        var state = new ServerState { Result = ResultKind.Fixed, HoldAfterFirstBatch = true };
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+        using var cancellation = new CancellationTokenSource();
+
+        using var result = await client.SqlAsync("SELECT 1");
+        var reading = Task.Run(async () =>
+        {
+            await foreach (var batch in result.WithCancellation(cancellation.Token))
+            {
+                batch.Dispose();
+                cancellation.CancelAfter(TimeSpan.FromMilliseconds(100));
+            }
+        });
+
+        var thrown = Assert.CatchAsync<OperationCanceledException>(
+            async () => await reading.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(thrown!.CancellationToken, Is.EqualTo(cancellation.Token));
+    }
+
+    // A result stream that ends before its schema is a failure of the runtime, so it surfaces
+    // as the SDK's exception and not as the Flight library's.
+    [Test]
+    public async Task AResultStreamWithoutASchema_IsAnInternalError_OnBothPaths()
+    {
+        var state = new ServerState { EmptyResultStream = true };
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        var plain = Assert.ThrowsAsync<SpiceException>(async () =>
+        {
+            using var result = await client.SqlAsync("SELECT 1");
+            await foreach (var batch in result)
+            {
+                batch.Dispose();
+            }
+        });
+        var parameterized = Assert.ThrowsAsync<SpiceException>(async () =>
+        {
+            using var result = await client.SqlWithParamsAsync("SELECT $1", 7L);
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(plain!.Status, Is.EqualTo(SpiceStatus.Internal));
+            Assert.That(parameterized!.Status, Is.EqualTo(SpiceStatus.Internal));
+        });
     }
 
     [Test]

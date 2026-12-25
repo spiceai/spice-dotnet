@@ -199,7 +199,7 @@ public class ParameterizedQueryTransportTest
 
         using (var reader = await client.SqlAsync("SELECT 1"))
         {
-            Assert.That(await reader.MoveNext(CancellationToken.None), Is.True);
+            Assert.That(await reader.ReadNextRecordBatchAsync(), Is.Not.Null);
         }
 
         await WaitForAsync(() => state.Calls.Any(c => c.Rpc == ClosePreparedStatement));
@@ -225,7 +225,7 @@ public class ParameterizedQueryTransportTest
 
         using (var reader = await client.SqlAsync("SELECT 1"))
         {
-            Assert.That(await reader.MoveNext(CancellationToken.None), Is.True);
+            Assert.That(await reader.ReadNextRecordBatchAsync(), Is.Not.Null);
         }
 
         var calls = state.Calls.ToArray();
@@ -250,7 +250,7 @@ public class ParameterizedQueryTransportTest
 
         using (var reader = await client.SqlAsync("SELECT 1"))
         {
-            Assert.That(await reader.MoveNext(CancellationToken.None), Is.True);
+            Assert.That(await reader.ReadNextRecordBatchAsync(), Is.Not.Null);
         }
 
         Assert.That(

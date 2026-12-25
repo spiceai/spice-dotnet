@@ -292,7 +292,7 @@ internal class SpiceFlightClient : IDisposable
         };
     }
 
-    internal async Task<FlightClientRecordBatchStreamReader> SqlAsync(string sql)
+    internal async Task<QueryResultReader> SqlAsync(string sql)
     {
         if (string.IsNullOrEmpty(sql))
         {
@@ -302,7 +302,7 @@ internal class SpiceFlightClient : IDisposable
         return await _retryPolicy.ExecuteAsync(async () =>
         {
             var descriptor = FlightDescriptor.CreateCommandDescriptor(sql);
-            var flightInfo = await _flightClient.GetInfo(descriptor);
+            var flightInfo = await _flightClient.GetInfo(descriptor).ConfigureAwait(false);
 
             var endpoints = flightInfo.Endpoints;
             if (endpoints.Count == 0)
@@ -310,9 +310,8 @@ internal class SpiceFlightClient : IDisposable
                 throw new SpiceException(SpiceStatus.Internal, "The runtime returned no endpoint for the query.");
             }
 
-            var stream = _flightClient.GetStream(endpoints[0].Ticket);
-            return stream.ResponseStream;
-        });
+            return await OpenResultAsync(endpoints[0].Ticket, onDispose: null).ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -322,7 +321,7 @@ internal class SpiceFlightClient : IDisposable
     /// </summary>
     /// <param name="sql">SQL with positional placeholders ($1, $2, ...)</param>
     /// <param name="parameters">One row holding the parameter values, or null for none</param>
-    internal async Task<IArrowArrayStream?> SqlWithParamsAsync(string sql, RecordBatch? parameters)
+    internal async Task<QueryResultReader> SqlWithParamsAsync(string sql, RecordBatch? parameters)
     {
         if (string.IsNullOrEmpty(sql))
         {
@@ -346,25 +345,10 @@ internal class SpiceFlightClient : IDisposable
                     throw new SpiceException(SpiceStatus.Internal, "The runtime returned no endpoint for the query.");
                 }
 
-                // The stream owns this source: cancelling it is how a read that is waiting for
-                // the next batch gets cancelled.
-                var callCancellation = new CancellationTokenSource();
-                FlightRecordBatchStreamingCall? call = null;
-                try
-                {
-                    call = _flightClient.GetStream(
-                        flightInfo.Endpoints[0].Ticket, new Metadata(), null, callCancellation.Token);
-                    var schema = await call.ResponseStream.Schema.ConfigureAwait(false);
-                    var statement = handle;
-                    return (IArrowArrayStream?)new PreparedStatementStream(
-                        call, callCancellation, schema, () => ClosePreparedStatementInBackground(statement));
-                }
-                catch
-                {
-                    call?.Dispose();
-                    callCancellation.Dispose();
-                    throw;
-                }
+                var statement = handle;
+                return await OpenResultAsync(
+                    flightInfo.Endpoints[0].Ticket, () => ClosePreparedStatementInBackground(statement))
+                    .ConfigureAwait(false);
             }
             catch
             {
@@ -373,6 +357,50 @@ internal class SpiceFlightClient : IDisposable
                 throw;
             }
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Starts reading the result behind a ticket. Both query paths end here, so both return
+    /// the same stream, with the same cancellation and the same errors.
+    /// </summary>
+    /// <param name="ticket">The ticket the runtime issued for the result</param>
+    /// <param name="onDispose">Runs once when the stream is disposed, and must not block</param>
+    private async Task<QueryResultReader> OpenResultAsync(FlightTicket ticket, Action? onDispose)
+    {
+        // The stream owns this source: cancelling it is how a read that is waiting for the
+        // next batch gets cancelled.
+        var callCancellation = new CancellationTokenSource();
+        FlightRecordBatchStreamingCall? call = null;
+        try
+        {
+            call = _flightClient.GetStream(ticket, new Metadata(), null, callCancellation.Token);
+            var schema = await ReadSchemaAsync(call).ConfigureAwait(false);
+            return new QueryResultReader(call, callCancellation, schema, onDispose);
+        }
+        catch
+        {
+            call?.Dispose();
+            callCancellation.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Reads the schema that opens a result stream. A stream that ends before its schema, or
+    /// opens with something else, is a failure of the runtime: the Flight library reports it
+    /// with a bare <see cref="Exception"/>, which the SDK turns into its own.
+    /// </summary>
+    private static async Task<Schema> ReadSchemaAsync(FlightRecordBatchStreamingCall call)
+    {
+        try
+        {
+            return await call.ResponseStream.Schema.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex.GetType() == typeof(Exception))
+        {
+            throw new SpiceException(
+                SpiceStatus.Internal, $"The runtime returned a result the SDK could not read: {ex.Message}.", ex);
+        }
     }
 
     private async Task<ByteString> CreatePreparedStatementAsync(string sql)

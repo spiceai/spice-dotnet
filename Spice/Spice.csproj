@@ -50,4 +50,14 @@
         <PackageReference Include="System.Text.Json" Version="9.0.9" />
     </ItemGroup>
 
+    <!--
+        QueryResultReader is public and implements IAsyncEnumerable<RecordBatch>, which
+        netstandard2.0 takes from this package. It has to be a dependency of the package, and
+        not only of the packages the SDK uses: an application on .NET 8 or 9 gets this build of
+        the SDK but the .NET builds of those packages, which do not bring it.
+    -->
+    <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+        <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="9.0.9" />
+    </ItemGroup>
+
 </Project>

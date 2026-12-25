@@ -24,39 +24,64 @@ using Apache.Arrow;
 using Apache.Arrow.Flight.Client;
 using Apache.Arrow.Ipc;
 
-namespace Spice.Flight;
+namespace Spice.Query;
 
 /// <summary>
-/// The result of a parameterized query: the record batches of a Flight stream, exposed as an
-/// <see cref="IArrowArrayStream"/>. Disposing it ends the stream and closes the prepared
-/// statement on the server.
+/// Reads the result of a query: its schema, and its record batches as they arrive from the
+/// runtime. <see cref="SpiceClient.SqlAsync"/> and <see cref="SpiceClient.SqlWithParamsAsync"/>
+/// return it.
 /// </summary>
 /// <remarks>
-/// Cancelling the token of a read cancels the call, so the stream cannot be read further.
+/// <para>
+/// Read it with <c>await foreach</c>, or call <see cref="ReadNextRecordBatchAsync"/> until it
+/// returns null. It is also an <see cref="IArrowArrayStream"/>, for code written against Arrow.
+/// Each batch belongs to the caller, who disposes it.
+/// </para>
+/// <para>
+/// A read that fails throws <see cref="Spice.Errors.SpiceException"/>. Cancelling the token of a
+/// read throws <see cref="OperationCanceledException"/> and ends the result: it cannot be read
+/// further.
+/// </para>
+/// <para>
+/// Dispose the reader when done with it. That ends the query on the runtime if it is still
+/// running, and for a parameterized query closes its prepared statement.
+/// </para>
 /// </remarks>
-internal sealed class PreparedStatementStream : IArrowArrayStream
+public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<RecordBatch>
 {
     private readonly FlightRecordBatchStreamingCall _call;
     private readonly CancellationTokenSource _callCancellation;
-    private readonly Action _closeStatement;
+    private readonly Action? _onDispose;
     private bool _disposed;
 
     /// <param name="call">The call that streams the result</param>
     /// <param name="callCancellation">The source of the token the call was started with</param>
     /// <param name="schema">The schema of the result</param>
-    /// <param name="closeStatement">Starts closing the prepared statement on the server, and does not wait for it</param>
-    internal PreparedStatementStream(
+    /// <param name="onDispose">Runs once when the stream is disposed, and must not block</param>
+    internal QueryResultReader(
         FlightRecordBatchStreamingCall call, CancellationTokenSource callCancellation, Schema schema,
-        Action closeStatement)
+        Action? onDispose = null)
     {
         _call = call;
         _callCancellation = callCancellation;
         Schema = schema;
-        _closeStatement = closeStatement;
+        _onDispose = onDispose;
     }
 
+    /// <summary>
+    /// The schema of the result. It is known before the first batch is read, and for a result
+    /// with no rows.
+    /// </summary>
     public Schema Schema { get; }
 
+    /// <summary>
+    /// Reads the next record batch of the result.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels this read, which ends the stream</param>
+    /// <returns>The next batch, or null when the result has been read to its end</returns>
+    /// <exception cref="Spice.Errors.SpiceException">Thrown when the stream breaks before its end</exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    /// <exception cref="System.ObjectDisposedException">Thrown when the stream has been disposed</exception>
     public async ValueTask<RecordBatch?> ReadNextRecordBatchAsync(CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
@@ -84,6 +109,19 @@ internal sealed class PreparedStatementStream : IArrowArrayStream
     }
 
     /// <summary>
+    /// Reads the batches of the result one by one, for <c>await foreach</c>. Enumerating reads
+    /// the stream itself, so a result can be enumerated once.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the read that is under way, which ends the stream</param>
+    public async IAsyncEnumerator<RecordBatch> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+    {
+        while (await ReadNextRecordBatchAsync(cancellationToken).ConfigureAwait(false) is { } batch)
+        {
+            yield return batch;
+        }
+    }
+
+    /// <summary>
     /// Cancels the call when the token of a read is cancelled. The token can fire after the
     /// stream was disposed on another thread, while the read's registration is still in place:
     /// the call is over by then, and the callback must not throw into whoever cancelled.
@@ -99,6 +137,10 @@ internal sealed class PreparedStatementStream : IArrowArrayStream
         }
     }
 
+    /// <summary>
+    /// Ends the stream. A query that is still running on the runtime is cancelled, and the
+    /// prepared statement of a parameterized query is closed.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed) return;
@@ -106,6 +148,6 @@ internal sealed class PreparedStatementStream : IArrowArrayStream
 
         _call.Dispose();
         _callCancellation.Dispose();
-        _closeStatement();
+        _onDispose?.Invoke();
     }
 }

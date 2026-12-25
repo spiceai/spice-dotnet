@@ -41,4 +41,13 @@
       <ProjectReference Include="..\Spice\Spice.csproj" SetTargetFramework="TargetFramework=netstandard2.0" />
     </ItemGroup>
 
+    <!--
+        A project reference brings the packages of the SDK's build for this project's own
+        framework, not those of the netstandard2.0 build it compiles against. An application
+        that installs the package gets this one from the package's netstandard2.0 dependencies.
+    -->
+    <ItemGroup>
+      <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="9.0.9" />
+    </ItemGroup>
+
 </Project>

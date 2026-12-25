@@ -26,6 +26,7 @@ using Apache.Arrow.Ipc;
 using Apache.Arrow.Types;
 using Spice;
 using Spice.Params;
+using Spice.Query;
 
 namespace SpiceTest;
 
@@ -91,7 +92,7 @@ public class ParameterizedQueryIntegrationTest
     /// <summary>
     /// Runs a parameterized query. Every failure fails the test.
     /// </summary>
-    private Task<IArrowArrayStream?> QueryWithParams(string sql, params object?[] parameters)
+    private Task<QueryResultReader> QueryWithParams(string sql, params object?[] parameters)
     {
         return _spiceClient.SqlWithParamsAsync(sql, parameters);
     }
@@ -760,13 +761,13 @@ public class ParameterizedQueryIntegrationTest
 
     // ============ Helper Methods ============
 
-    private static async Task<int> CountResults(Task<Apache.Arrow.Ipc.IArrowArrayStream?> resultTask)
+    private static async Task<int> CountResults(Task<QueryResultReader> resultTask)
     {
         var result = await resultTask;
         return await CountRows(result!);
     }
 
-    private static async Task<int> CountRows(Apache.Arrow.Ipc.IArrowArrayStream stream)
+    private static async Task<int> CountRows(QueryResultReader stream)
     {
         using (stream)
         {
@@ -779,7 +780,7 @@ public class ParameterizedQueryIntegrationTest
         }
     }
 
-    private static async Task ConsumeStream(Apache.Arrow.Ipc.IArrowArrayStream stream)
+    private static async Task ConsumeStream(QueryResultReader stream)
     {
         using (stream)
         {
