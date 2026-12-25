@@ -62,7 +62,7 @@ public class SpiceClientBuilder
     /// <param name="httpAddress">HTTP address for runtime operations</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
     /// <remarks>
-    /// An <c>https://</c> address connects over TLS. An <c>http://</c> address contradicts a TLS
+    /// An <c>https://</c> address connects over TLS. Any other address contradicts a TLS
     /// setting: <see cref="Build"/> refuses that pair.
     /// </remarks>
     /// <exception cref="System.ArgumentException">Thrown when httpAddress is null or whitespace.</exception>
@@ -128,6 +128,11 @@ public class SpiceClientBuilder
     /// <summary>
     /// Sets the client's max retries count. 
     /// </summary>
+    /// <remarks>
+    /// A query repeats the steps that come before its result is fetched when one of them fails
+    /// with a status that may be temporary. Fetching the result is never repeated: a failure
+    /// there does not say whether the runtime ran the statement.
+    /// </remarks>
     /// <param name="maxRetries">Max retries for request</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
     /// <exception cref="System.ArgumentOutOfRangeException">Thrown when maxRetries is negative.</exception>

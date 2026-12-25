@@ -177,7 +177,9 @@ Other failures use the standard .NET exceptions:
 - An invalid argument throws `ArgumentException` before anything is sent: empty SQL, a parameter of a type that cannot be bound, or a `Param` whose value its Arrow type cannot carry, such as `new Param("abc", new Int32Type())`.
 - A configuration that cannot work throws from `Build()`; see [Custom Connection Settings](#custom-connection-settings).
 
-`SqlAsync` and `SqlWithParamsAsync` repeat a call that fails with `Unavailable`, `DeadlineExceeded`, `Aborted`, `Internal` or `Unknown`, up to the number of times set with `WithMaxRetries` (3 by default), before they throw.
+`SqlAsync` and `SqlWithParamsAsync` repeat the steps that come before the result is fetched when one of them fails with `Unavailable`, `DeadlineExceeded`, `Aborted`, `Internal` or `Unknown`, up to the number of times set with `WithMaxRetries` (3 by default), before they throw. For a parameterized query those steps are creating the statement, binding its parameters and asking for the result.
+
+Fetching the result is not repeated. A failure there does not say whether the runtime ran the statement, so the SDK does not send it again: a statement that changes data would change it twice. Send the query again yourself when that is safe.
 
 #### Refresh Dataset
 
@@ -331,7 +333,8 @@ using var tlsClient = new SpiceClientBuilder()
 
 TLS is asked for with `WithTls()`, `WithTlsRootCertificate` or `WithTlsClientCertificate`. An address passed to
 `WithFlightAddress` or `WithHttpAddress` whose scheme has no TLS (`grpc://`, `grpc+tcp://`, `http://`) contradicts
-that, and `Build()` throws `InvalidOperationException` instead of connecting without TLS. An address that is not
+that, and `Build()` throws `InvalidOperationException` instead of connecting without TLS. With TLS asked for, the
+HTTP address must be an `https://` address. An address that is not
 set stays at its local default (`http://localhost:50051`, `http://localhost:8090`), which has no TLS: the client is
 built, and the calls that would use that address throw `InvalidOperationException`. Set both addresses when both
 are used.
