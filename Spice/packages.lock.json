@@ -14,26 +14,6 @@
           "System.Threading.Tasks.Extensions": "4.6.0"
         }
       },
-      "Apache.Arrow.Adbc": {
-        "type": "Direct",
-        "requested": "[0.21.0, )",
-        "resolved": "0.21.0",
-        "contentHash": "MSr7V7/7sz0631k8E1mGSGxNyI0PvltB54YsyZWp4DE/c41H0JPi9OzjAqBJ/3FiubNUTQ5qFDkXioruuoVvug==",
-        "dependencies": {
-          "Apache.Arrow": "22.1.0",
-          "System.Diagnostics.DiagnosticSource": "9.0.6",
-          "System.Text.Json": "9.0.9"
-        }
-      },
-      "Apache.Arrow.Adbc.Drivers.Interop.FlightSql": {
-        "type": "Direct",
-        "requested": "[0.21.0, )",
-        "resolved": "0.21.0",
-        "contentHash": "gTMbko9YVkLhjQzZXAoPkE5bFPJ/1T8j30HdPqzzGTQFj1Qi1HYX0tCEkEhUmjFYycSxIrqiDw2psikyMvFFtQ==",
-        "dependencies": {
-          "Apache.Arrow.Adbc": "0.21.0"
-        }
-      },
       "Apache.Arrow.Flight": {
         "type": "Direct",
         "requested": "[22.1.0, )",
@@ -196,10 +176,10 @@
       },
       "System.Diagnostics.DiagnosticSource": {
         "type": "Transitive",
-        "resolved": "9.0.6",
-        "contentHash": "nikkwAKqpwWUvV5J8S9fnOPYg8k75Lf9fAI4bd6pyhyqNma0Py9kt+zcqXbe4TjJ4sTPcdYpPg81shYTrXnUZQ==",
+        "resolved": "6.0.1",
+        "contentHash": "KiLYDu2k2J82Q9BJpWiuQqCkFjRBWVq4jDzKKWawVi9KWzyD0XG3cmfX0vqTQlL14Wi9EufJrbL0+KCLTbqWiQ==",
         "dependencies": {
-          "System.Memory": "4.5.5",
+          "System.Memory": "4.5.4",
           "System.Runtime.CompilerServices.Unsafe": "6.0.0"
         }
       },
@@ -267,24 +247,6 @@
         "requested": "[22.1.0, )",
         "resolved": "22.1.0",
         "contentHash": "mTdHWGsNCWpKyQxqyNcSS+q4BtBTSOUfhdG+Lwo6eAOznCLSwrZQ5VKtDG2G8VrUp1ul4DwWHefoBS1umjO/VQ=="
-      },
-      "Apache.Arrow.Adbc": {
-        "type": "Direct",
-        "requested": "[0.21.0, )",
-        "resolved": "0.21.0",
-        "contentHash": "MSr7V7/7sz0631k8E1mGSGxNyI0PvltB54YsyZWp4DE/c41H0JPi9OzjAqBJ/3FiubNUTQ5qFDkXioruuoVvug==",
-        "dependencies": {
-          "Apache.Arrow": "22.1.0"
-        }
-      },
-      "Apache.Arrow.Adbc.Drivers.Interop.FlightSql": {
-        "type": "Direct",
-        "requested": "[0.21.0, )",
-        "resolved": "0.21.0",
-        "contentHash": "gTMbko9YVkLhjQzZXAoPkE5bFPJ/1T8j30HdPqzzGTQFj1Qi1HYX0tCEkEhUmjFYycSxIrqiDw2psikyMvFFtQ==",
-        "dependencies": {
-          "Apache.Arrow.Adbc": "0.21.0"
-        }
       },
       "Apache.Arrow.Flight": {
         "type": "Direct",
@@ -383,25 +345,6 @@
         "resolved": "22.1.0",
         "contentHash": "mTdHWGsNCWpKyQxqyNcSS+q4BtBTSOUfhdG+Lwo6eAOznCLSwrZQ5VKtDG2G8VrUp1ul4DwWHefoBS1umjO/VQ=="
       },
-      "Apache.Arrow.Adbc": {
-        "type": "Direct",
-        "requested": "[0.21.0, )",
-        "resolved": "0.21.0",
-        "contentHash": "MSr7V7/7sz0631k8E1mGSGxNyI0PvltB54YsyZWp4DE/c41H0JPi9OzjAqBJ/3FiubNUTQ5qFDkXioruuoVvug==",
-        "dependencies": {
-          "Apache.Arrow": "22.1.0",
-          "System.Diagnostics.DiagnosticSource": "9.0.6"
-        }
-      },
-      "Apache.Arrow.Adbc.Drivers.Interop.FlightSql": {
-        "type": "Direct",
-        "requested": "[0.21.0, )",
-        "resolved": "0.21.0",
-        "contentHash": "gTMbko9YVkLhjQzZXAoPkE5bFPJ/1T8j30HdPqzzGTQFj1Qi1HYX0tCEkEhUmjFYycSxIrqiDw2psikyMvFFtQ==",
-        "dependencies": {
-          "Apache.Arrow.Adbc": "0.21.0"
-        }
-      },
       "Apache.Arrow.Flight": {
         "type": "Direct",
         "requested": "[22.1.0, )",
@@ -486,11 +429,6 @@
         "resolved": "8.5.0",
         "contentHash": "VYYMZNitZ85UEhwOKkTQI63WEMvzUqwQc74I2mm8h/DBVAMcBBxqYPni4DmuRtbCwngmuONuK2yBJfWNRKzI+A=="
       },
-      "System.Diagnostics.DiagnosticSource": {
-        "type": "Transitive",
-        "resolved": "9.0.6",
-        "contentHash": "nikkwAKqpwWUvV5J8S9fnOPYg8k75Lf9fAI4bd6pyhyqNma0Py9kt+zcqXbe4TjJ4sTPcdYpPg81shYTrXnUZQ=="
-      },
       "System.IO.Hashing": {
         "type": "Transitive",
         "resolved": "10.0.13",
@@ -503,24 +441,6 @@
         "requested": "[22.1.0, )",
         "resolved": "22.1.0",
         "contentHash": "mTdHWGsNCWpKyQxqyNcSS+q4BtBTSOUfhdG+Lwo6eAOznCLSwrZQ5VKtDG2G8VrUp1ul4DwWHefoBS1umjO/VQ=="
-      },
-      "Apache.Arrow.Adbc": {
-        "type": "Direct",
-        "requested": "[0.21.0, )",
-        "resolved": "0.21.0",
-        "contentHash": "MSr7V7/7sz0631k8E1mGSGxNyI0PvltB54YsyZWp4DE/c41H0JPi9OzjAqBJ/3FiubNUTQ5qFDkXioruuoVvug==",
-        "dependencies": {
-          "Apache.Arrow": "22.1.0"
-        }
-      },
-      "Apache.Arrow.Adbc.Drivers.Interop.FlightSql": {
-        "type": "Direct",
-        "requested": "[0.21.0, )",
-        "resolved": "0.21.0",
-        "contentHash": "gTMbko9YVkLhjQzZXAoPkE5bFPJ/1T8j30HdPqzzGTQFj1Qi1HYX0tCEkEhUmjFYycSxIrqiDw2psikyMvFFtQ==",
-        "dependencies": {
-          "Apache.Arrow.Adbc": "0.21.0"
-        }
       },
       "Apache.Arrow.Flight": {
         "type": "Direct",

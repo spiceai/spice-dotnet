@@ -23,8 +23,11 @@ SOFTWARE.
 using System.Net.Http.Headers;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using Apache.Arrow;
 using Apache.Arrow.Flight;
 using Apache.Arrow.Flight.Client;
+using Apache.Arrow.Ipc;
+using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Polly.Retry;
@@ -291,6 +294,117 @@ internal class SpiceFlightClient : IDisposable
             var stream = _flightClient.GetStream(endpoints[0].Ticket);
             return stream.ResponseStream;
         });
+    }
+
+    /// <summary>
+    /// Runs a parameterized query as a Flight SQL prepared statement: create the statement,
+    /// bind the parameter batch with DoPut, execute it with GetFlightInfo and read the result
+    /// with DoGet. It uses the same channel, credentials and limits as <see cref="SqlAsync"/>.
+    /// </summary>
+    /// <param name="sql">SQL with positional placeholders ($1, $2, ...)</param>
+    /// <param name="parameters">One row holding the parameter values, or null for none</param>
+    internal async Task<IArrowArrayStream?> SqlWithParamsAsync(string sql, RecordBatch? parameters)
+    {
+        if (string.IsNullOrEmpty(sql))
+        {
+            throw new ArgumentException("No SQL provided", nameof(sql));
+        }
+
+        return await _retryPolicy.ExecuteAsync(async () =>
+        {
+            var handle = await CreatePreparedStatementAsync(sql).ConfigureAwait(false);
+            try
+            {
+                if (parameters != null)
+                {
+                    handle = await BindParametersAsync(handle, parameters).ConfigureAwait(false);
+                }
+
+                var descriptor = FlightDescriptor.CreateCommandDescriptor(FlightSqlMessages.PreparedStatementQuery(handle));
+                var flightInfo = await _flightClient.GetInfo(descriptor).ConfigureAwait(false);
+                if (flightInfo.Endpoints.Count == 0)
+                {
+                    throw new InvalidOperationException("Failed to get endpoint from flight info");
+                }
+
+                var call = _flightClient.GetStream(flightInfo.Endpoints[0].Ticket);
+                try
+                {
+                    var schema = await call.ResponseStream.Schema.ConfigureAwait(false);
+                    var statement = handle;
+                    return (IArrowArrayStream?)new PreparedStatementStream(
+                        call, schema, () => ClosePreparedStatementAsync(statement));
+                }
+                catch
+                {
+                    call.Dispose();
+                    throw;
+                }
+            }
+            catch
+            {
+                try
+                {
+                    await ClosePreparedStatementAsync(handle).ConfigureAwait(false);
+                }
+                catch (RpcException)
+                {
+                    // The failure that brought us here is the one worth reporting.
+                }
+
+                throw;
+            }
+        }).ConfigureAwait(false);
+    }
+
+    private async Task<ByteString> CreatePreparedStatementAsync(string sql)
+    {
+        var action = new FlightAction(
+            FlightSqlMessages.CreatePreparedStatementAction, FlightSqlMessages.CreatePreparedStatementRequest(sql));
+        using var call = _flightClient.DoAction(action);
+
+        ByteString? handle = null;
+        while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+        {
+            handle ??= FlightSqlMessages.ReadCreatePreparedStatementResult(call.ResponseStream.Current.Body);
+        }
+
+        return handle ?? throw new InvalidOperationException("The runtime returned no prepared statement.");
+    }
+
+    /// <summary>
+    /// Binds one row of parameter values. Returns the handle to use from here on: a server may
+    /// answer the DoPut with a new one, and the old one is then no longer valid.
+    /// </summary>
+    private async Task<ByteString> BindParametersAsync(ByteString handle, RecordBatch parameters)
+    {
+        var descriptor = FlightDescriptor.CreateCommandDescriptor(FlightSqlMessages.PreparedStatementQuery(handle));
+        using var call = _flightClient.StartPut(descriptor);
+        await call.RequestStream.WriteAsync(parameters).ConfigureAwait(false);
+        await call.RequestStream.CompleteAsync().ConfigureAwait(false);
+
+        var current = handle;
+        while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+        {
+            var updated = FlightSqlMessages.ReadDoPutPreparedStatementResult(
+                call.ResponseStream.Current.ApplicationMetadata);
+            if (updated != null)
+            {
+                current = updated;
+            }
+        }
+
+        return current;
+    }
+
+    private async Task ClosePreparedStatementAsync(ByteString handle)
+    {
+        var action = new FlightAction(
+            FlightSqlMessages.ClosePreparedStatementAction, FlightSqlMessages.ClosePreparedStatementRequest(handle));
+        using var call = _flightClient.DoAction(action);
+        while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+        {
+        }
     }
 
     /// <summary>

@@ -38,24 +38,21 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NUnit.Framework;
-using Spice.Adbc;
+using Spice;
 
 namespace SpiceTest;
 
 /// <summary>
-/// Runs parameterized queries through the native ADBC FlightSQL driver on several threads
-/// while other threads force garbage collections. Every collection suspends the query
-/// threads with the .NET activation signal, wherever they are: in managed code, in the
-/// driver's Go code, or on the way between the two. The process has to survive that, and
-/// every row has to come back intact.
+/// Runs parameterized queries on several threads while other threads force garbage
+/// collections. The process has to survive that, and every row has to come back intact.
 /// </summary>
 /// <remarks>
 /// The queries go to a Flight SQL server hosted in this process, so the test needs no Spice
-/// runtime and runs wherever the driver loads and the GC suspends threads with a signal.
+/// runtime.
 /// </remarks>
 [TestFixture]
 [NonParallelizable]
-public class GoSignalStackStressTest
+public class ParameterizedQueryStressTest
 {
     private const int QueryThreads = 4;
     private const int CollectorThreads = 2;
@@ -68,35 +65,20 @@ public class GoSignalStackStressTest
     [Test]
     public async Task Test_ParameterizedQueries_SurviveForcedGarbageCollections()
     {
-        if (!GoSignalStackFix.IsSupported)
-        {
-            Assert.Ignore("Only Linux x64/arm64 uses a signal to suspend threads for the GC.");
-        }
-
         await using var app = await StartServerAsync();
-        var address = $"grpc://{new Uri(app.Urls.First()).Authority}";
-        var client = new SpiceAdbcClient(address, 0, null, null, null, false);
+        var client = new SpiceClientBuilder()
+            .WithFlightAddress($"grpc://{new Uri(app.Urls.First()).Authority}")
+            .WithMaxRetries(0)
+            .Build();
         var disposeClient = true;
         try
         {
-            try
-            {
-                client.InitializeIfNeeded();
-            }
-            catch (FileNotFoundException) when (RuntimeInformation.OSArchitecture == Architecture.Arm64)
-            {
-                // The package ships no linux-arm64 driver. A missing driver on any other
-                // architecture still fails the test.
-                Assert.Ignore("The package ships no native ADBC FlightSQL driver for linux-arm64.");
-            }
-
             var outcome = await RunStressAsync(client);
 
-            // A thread that never returned is still inside the driver, so the client it uses
-            // has to stay alive instead of being disposed underneath it.
+            // A thread that never returned is still using the client, so it has to stay alive
+            // instead of being disposed underneath it.
             disposeClient = outcome.Stuck.Count == 0;
 
-            var flags = GoSignalStackFix.GetActivationSignalFlags();
             Assert.Multiple(() =>
             {
                 Assert.That(outcome.Stuck, Is.Empty, $"these threads did not finish within {JoinTimeout.TotalSeconds:F0} s");
@@ -105,9 +87,6 @@ public class GoSignalStackStressTest
                 Assert.That(outcome.QueriesByThread, Has.All.GreaterThan(0),
                     "every query thread has to finish at least one query");
                 Assert.That(outcome.Collections, Is.GreaterThan(0), "no collection was forced");
-                Assert.That(flags, Is.Not.Null, "could not read the SIGRTMIN handler flags");
-                Assert.That(flags!.Value & GoSignalStackFix.SaOnStack, Is.EqualTo(0),
-                    $"SIGRTMIN handler flags 0x{flags.Value:x} have SA_ONSTACK again after the queries");
             });
         }
         finally
@@ -126,7 +105,7 @@ public class GoSignalStackStressTest
     /// Runs the query and collector threads for <see cref="StressDuration"/>, reports what
     /// they did, and returns it for the test to check.
     /// </summary>
-    private static async Task<StressOutcome> RunStressAsync(SpiceAdbcClient client)
+    private static async Task<StressOutcome> RunStressAsync(SpiceClient client)
     {
         using var stop = new CancellationTokenSource();
         var failures = new ConcurrentQueue<Exception>();
@@ -205,8 +184,8 @@ public class GoSignalStackStressTest
 
         TestContext.Progress.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"GoSignalStackStressTest: {queries} parameterized queries, {Interlocked.Read(ref batches)} batches and " +
-            $"{Interlocked.Read(ref rows)} rows read through the native driver on {QueryThreads} threads, with " +
+            $"ParameterizedQueryStressTest: {queries} parameterized queries, {Interlocked.Read(ref batches)} batches and " +
+            $"{Interlocked.Read(ref rows)} rows read through the managed Flight SQL path on {QueryThreads} threads, with " +
             $"{Interlocked.Read(ref collections)} forced collections on {CollectorThreads} threads, in " +
             $"{clock.Elapsed.TotalSeconds:F1} s on {RuntimeInformation.RuntimeIdentifier} ({RuntimeInformation.FrameworkDescription})."));
 
@@ -217,7 +196,7 @@ public class GoSignalStackStressTest
     /// Prepares, binds and executes one query, then reads and checks every row.
     /// Returns the number of batches read.
     /// </summary>
-    private static int RunOneQuery(SpiceAdbcClient client)
+    private static int RunOneQuery(SpiceClient client)
     {
         using var stream = client.SqlWithParamsAsync("SELECT id, label FROM stress WHERE id >= $1", 0L)
             .GetAwaiter().GetResult();
@@ -275,7 +254,7 @@ public class GoSignalStackStressTest
     }
 
     /// <summary>
-    /// The part of Flight SQL the driver uses for a parameterized query: create a prepared
+    /// The part of Flight SQL the client uses for a parameterized query: create a prepared
     /// statement, take the bound parameters, return the result, close the statement. Every
     /// query gets the same rows.
     /// </summary>
@@ -334,7 +313,7 @@ public class GoSignalStackStressTest
         public override async Task DoPut(FlightServerRecordBatchStreamReader requestStream,
             IAsyncStreamWriter<FlightPutResult> responseStream, ServerCallContext context)
         {
-            // The bound parameters. Read them and answer with nothing, which the driver accepts.
+            // The bound parameters. Read them and answer with nothing, which the protocol allows.
             while (await requestStream.MoveNext().ConfigureAwait(false))
             {
                 requestStream.Current.Dispose();
@@ -343,8 +322,6 @@ public class GoSignalStackStressTest
 
         public override Task<FlightInfo> GetFlightInfo(FlightDescriptor request, ServerCallContext context)
         {
-            // When it connects, the driver also asks for optional server information with
-            // another command, and takes a refusal to mean the server has none.
             var command = Any.Parser.ParseFrom(request.Command);
             if (!command.TypeUrl.EndsWith(".CommandPreparedStatementQuery", StringComparison.Ordinal))
             {

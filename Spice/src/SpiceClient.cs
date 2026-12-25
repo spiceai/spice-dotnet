@@ -22,12 +22,12 @@ SOFTWARE.
 
 using Apache.Arrow.Flight.Client;
 using Apache.Arrow.Ipc;
-using Spice.Adbc;
 using Spice.Config;
 using Spice.Datasets;
 using Spice.Flight;
 using Spice.Http;
 using Spice.Nsql;
+using Spice.Params;
 using Spice.Query;
 using Spice.Search;
 using Spice.Status;
@@ -90,7 +90,6 @@ public class SpiceClient : IDisposable
     public string? TlsRootCertFile { get; internal set; }
 
     private SpiceFlightClient? FlightClient { get; set; }
-    private SpiceAdbcClient? AdbcClient { get; set; }
     private SpiceHttpClient? HttpClient { get; set; }
 
 
@@ -111,7 +110,6 @@ public class SpiceClient : IDisposable
         var bearerAuth = UseBearerAuth;
 
         FlightClient = new SpiceFlightClient(flightAddress, MaxRetries, AppId, ApiKey, UserAgent, useTls, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile, bearerAuth);
-        AdbcClient = new SpiceAdbcClient(flightAddress, MaxRetries, AppId, ApiKey, UserAgent, useTls, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile, bearerAuth);
         HttpClient = new SpiceHttpClient(HttpAddress, ApiKey, UserAgent, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile);
     }
 
@@ -151,7 +149,7 @@ public class SpiceClient : IDisposable
     }
 
     /// <summary>
-    /// Executes a parameterized SQL query synchronously using ADBC (Arrow Database Connectivity).
+    /// Executes a parameterized SQL query as a Flight SQL prepared statement and streams the results back.
     /// This is the recommended method for queries with user input to prevent SQL injection.
     /// Parameters should use positional placeholders ($1, $2, etc.) in the SQL query.
     ///
@@ -193,9 +191,14 @@ public class SpiceClient : IDisposable
 #else
         if (_disposed) throw new ObjectDisposedException(GetType().FullName);
 #endif
-        if (AdbcClient == null) throw new InvalidOperationException("AdbcClient not initialized");
+        if (FlightClient == null) throw new InvalidOperationException("FlightClient not initialized");
+        if (string.IsNullOrEmpty(sql))
+        {
+            throw new ArgumentException("No SQL provided", nameof(sql));
+        }
 
-        return AdbcClient.SqlWithParamsAsync(sql, parameters);
+        var parameterBatch = parameters.Length > 0 ? ParameterBatch.CreateParameterBatch(parameters) : null;
+        return FlightClient.SqlWithParamsAsync(sql, parameterBatch);
     }
 
     /// <summary>
@@ -567,7 +570,6 @@ public class SpiceClient : IDisposable
         if (disposing)
         {
             FlightClient?.Dispose();
-            AdbcClient?.Dispose();
             HttpClient?.Dispose();
         }
 

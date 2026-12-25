@@ -28,22 +28,10 @@ namespace Spice.Common;
 
 /// <summary>
 /// Factory for creating retry policies used by Spice clients.
-/// Centralizes retry logic configuration for consistency across Flight and ADBC clients.
+/// Centralizes the retry configuration of the Flight client.
 /// </summary>
 internal static class RetryPolicyFactory
 {
-    /// <summary>
-    /// Status codes that should trigger a retry.
-    /// </summary>
-    private static readonly HashSet<string> RetryableErrorMessages = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "unavailable",
-        "deadline exceeded",
-        "aborted",
-        "internal",
-        "unknown"
-    };
-
     /// <summary>
     /// Creates an async retry policy for RPC exceptions (used by Flight client).
     /// </summary>
@@ -66,47 +54,11 @@ internal static class RetryPolicyFactory
     }
 
     /// <summary>
-    /// Creates an async retry policy for general exceptions (used by ADBC client).
-    /// </summary>
-    public static AsyncRetryPolicy CreateGeneralRetryPolicy<TException>(
-        int maxRetries,
-        Func<TException, bool>? additionalPredicate = null,
-        Action<Exception, TimeSpan, int>? onRetry = null) where TException : Exception
-    {
-        return Policy
-            .Handle<TException>(ex => additionalPredicate?.Invoke(ex) ?? true)
-            .Or<Exception>(IsRetryableException)
-            .WaitAndRetryAsync(
-                retryCount: maxRetries,
-                sleepDurationProvider: CalculateSleepDuration,
-                onRetry: (exception, timespan, retryAttempt, _) =>
-                {
-                    onRetry?.Invoke(exception, timespan, retryAttempt);
-                });
-    }
-
-    /// <summary>
     /// Calculates the sleep duration for exponential backoff.
     /// </summary>
     public static TimeSpan CalculateSleepDuration(int retryAttempt)
     {
         return TimeSpan.FromSeconds(retryAttempt * 1.5);
-    }
-
-    /// <summary>
-    /// Determines if an exception is retryable based on its message.
-    /// </summary>
-    public static bool IsRetryableException(Exception ex)
-    {
-        var message = ex.Message.ToLowerInvariant();
-        foreach (var errorMessage in RetryableErrorMessages)
-        {
-            if (message.Contains(errorMessage))
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     /// <summary>
