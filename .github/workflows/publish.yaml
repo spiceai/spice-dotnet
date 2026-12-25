@@ -21,9 +21,8 @@ jobs:
         uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: | 
-            8.0.x
-            9.0.x
             10.0.x
+            11.0.x
 
       - name: Restore dependencies
         run: dotnet restore --locked-mode
@@ -34,14 +33,11 @@ jobs:
       - name: Build netstandard2.0
         run: dotnet build Spice/Spice.csproj --framework netstandard2.0 --configuration Release --no-restore
 
-      - name: Build net8.0
-        run: dotnet build Spice/Spice.csproj --framework net8.0 --configuration Release --no-restore
-
-      - name: Build net9.0
-        run: dotnet build Spice/Spice.csproj --framework net9.0 --configuration Release --no-restore
-
       - name: Build net10.0
         run: dotnet build Spice/Spice.csproj --framework net10.0 --configuration Release --no-restore
+
+      - name: Build net11.0
+        run: dotnet build Spice/Spice.csproj --framework net11.0 --configuration Release --no-restore
 
       - name: Pack the project (includes all frameworks)
         run: dotnet pack Spice/Spice.csproj --configuration Release --no-build --output ./artifacts
