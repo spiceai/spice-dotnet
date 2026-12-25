@@ -356,7 +356,10 @@ internal class SpiceFlightClient : IDisposable
             throw new ArgumentException("No SQL provided");
         }
 
-        return await _retryPolicy.ExecuteAsync(async () =>
+        // Asking for the ticket is repeated when it fails with a status that may be temporary.
+        // Fetching the result is not: a failure there does not say whether the runtime ran the
+        // statement, and one that changes data must not be sent twice.
+        var ticket = await _retryPolicy.ExecuteAsync(async () =>
         {
             var descriptor = FlightDescriptor.CreateCommandDescriptor(sql);
             var flightInfo = await _flightClient.GetInfo(descriptor).ConfigureAwait(false);
@@ -367,14 +370,16 @@ internal class SpiceFlightClient : IDisposable
                 throw new SpiceException(SpiceStatus.Internal, "The runtime returned no endpoint for the query.");
             }
 
-            return await OpenResultAsync(endpoints[0].Ticket, onDispose: null).ConfigureAwait(false);
+            return endpoints[0].Ticket;
         }).ConfigureAwait(false);
+
+        return await OpenResultAsync(ticket, onDispose: null).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Runs a parameterized query as a Flight SQL prepared statement: create the statement,
-    /// bind the parameter batch with DoPut, execute it with GetFlightInfo and read the result
-    /// with DoGet. It uses the same channel, credentials and limits as <see cref="SqlAsync"/>.
+    /// bind the parameter batch with DoPut, ask for its result with GetFlightInfo and read the
+    /// result with DoGet. It uses the same channel, credentials and limits as <see cref="SqlAsync"/>.
     /// </summary>
     /// <param name="sql">SQL with positional placeholders ($1, $2, ...)</param>
     /// <param name="parameters">One row holding the parameter values, or null for none</param>
@@ -385,7 +390,10 @@ internal class SpiceFlightClient : IDisposable
             throw new ArgumentException("No SQL provided", nameof(sql));
         }
 
-        return await _retryPolicy.ExecuteAsync(async () =>
+        // Creating the statement, binding its parameters and asking for the ticket are repeated,
+        // from the start, when one of them fails with a status that may be temporary. Fetching
+        // the result is not, for the reason given in SqlAsync.
+        var (statement, ticket) = await _retryPolicy.ExecuteAsync(async () =>
         {
             var handle = await CreatePreparedStatementAsync(sql).ConfigureAwait(false);
             try
@@ -402,10 +410,7 @@ internal class SpiceFlightClient : IDisposable
                     throw new SpiceException(SpiceStatus.Internal, "The runtime returned no endpoint for the query.");
                 }
 
-                var statement = handle;
-                return await OpenResultAsync(
-                    flightInfo.Endpoints[0].Ticket, () => ClosePreparedStatementInBackground(statement))
-                    .ConfigureAwait(false);
+                return (handle, flightInfo.Endpoints[0].Ticket);
             }
             catch
             {
@@ -414,6 +419,17 @@ internal class SpiceFlightClient : IDisposable
                 throw;
             }
         }).ConfigureAwait(false);
+
+        try
+        {
+            return await OpenResultAsync(ticket, () => ClosePreparedStatementInBackground(statement))
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            ClosePreparedStatementInBackground(statement);
+            throw;
+        }
     }
 
     /// <summary>

@@ -533,6 +533,70 @@ public class ErrorContractTest
         Assert.That(state.Calls.Count(c => c.Rpc == CreatePreparedStatement), Is.EqualTo(2));
     }
 
+    // Fetching the result is the step in which a runtime runs the statement. When it fails,
+    // the status does not say whether the statement ran, so the SDK must not send it again:
+    // a statement that changes data would change it twice.
+    [Test]
+    public async Task AFailedFetchOfTheResult_IsNotRepeated()
+    {
+        var state = new ServerState();
+        state.Failures[DoGetRpc] = new Status(StatusCode.Unavailable, "connection lost");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app, maxRetries: 2);
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.SqlAsync("INSERT INTO t VALUES (1)"));
+
+        AssertCarries(thrown, SpiceStatus.Unavailable, StatusCode.Unavailable, "connection lost");
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.Calls.Count(c => c.Rpc == DoGetRpc), Is.EqualTo(1));
+            Assert.That(state.Calls.Count(c => c.Rpc == GetFlightInfoRpc), Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public async Task AFailedFetchOfTheResult_IsNotRepeated_ForAParameterizedQuery()
+    {
+        var state = new ServerState();
+        state.Failures[DoGetRpc] = new Status(StatusCode.Unavailable, "connection lost");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app, maxRetries: 2);
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(
+            async () => await client.SqlWithParamsAsync("INSERT INTO t VALUES ($1)", 1L));
+
+        AssertCarries(thrown, SpiceStatus.Unavailable, StatusCode.Unavailable, "connection lost");
+        await WaitForAsync(() => !state.ClosedHandles.IsEmpty);
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.Calls.Count(c => c.Rpc == DoGetRpc), Is.EqualTo(1));
+            Assert.That(state.Calls.Count(c => c.Rpc == CreatePreparedStatement), Is.EqualTo(1));
+            Assert.That(state.Calls.Count(c => c.Rpc == DoPutRpc), Is.EqualTo(1));
+            Assert.That(state.Calls.Count(c => c.Rpc == GetFlightInfoRpc), Is.EqualTo(1));
+            Assert.That(state.ClosedHandles, Has.Count.EqualTo(1));
+        });
+    }
+
+    // The steps before the fetch do not run the statement, and are repeated.
+    [TestCase(DoPutRpc)]
+    [TestCase(GetFlightInfoRpc)]
+    public async Task AStepBeforeTheFetch_IsRepeated_ForAParameterizedQuery(string failingCall)
+    {
+        var state = new ServerState();
+        state.Failures[failingCall] = new Status(StatusCode.Unavailable, "try again");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app, maxRetries: 1);
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 1L));
+
+        AssertCarries(thrown, SpiceStatus.Unavailable, StatusCode.Unavailable, "try again");
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.Calls.Count(c => c.Rpc == failingCall), Is.EqualTo(2));
+            Assert.That(state.Calls.Count(c => c.Rpc == DoGetRpc), Is.Zero);
+        });
+    }
+
     [Test]
     public async Task ARejectedQuery_IsNotRetried()
     {
