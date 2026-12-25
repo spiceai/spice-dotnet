@@ -195,6 +195,10 @@ public class SpiceClient : IDisposable
     /// <exception cref="System.OperationCanceledException">
     /// Thrown by a read from the returned stream when the token passed to that read is cancelled
     /// </exception>
+    /// <exception cref="System.NotSupportedException">
+    /// Thrown by the .NET Standard 2.0 build of the SDK when a custom TLS root certificate or a TLS
+    /// client certificate is configured: that build cannot apply them
+    /// </exception>
     public Task<IArrowArrayStream?> SqlWithParamsAsync(string sql, params object?[] parameters)
     {
 #if NET8_0_OR_GREATER
@@ -207,6 +211,19 @@ public class SpiceClient : IDisposable
         {
             throw new ArgumentException("No SQL provided", nameof(sql));
         }
+
+#if !NET8_0_OR_GREATER
+        // This build has no code that applies custom certificates to the connection. Sending a
+        // parameterized query without them would run it over a connection the caller did not
+        // ask for, so refuse.
+        if (TlsRootCertFile != null || TlsClientCertFile != null || TlsClientKeyFile != null)
+        {
+            throw new NotSupportedException(
+                "The .NET Standard 2.0 build of the Spice SDK cannot apply a custom TLS root certificate or a TLS " +
+                "client certificate, so it does not run parameterized queries when one is configured. Target " +
+                "net10.0 or later to use WithTlsRootCertificate and WithTlsClientCertificate.");
+        }
+#endif
 
         var parameterBatch = parameters.Length > 0 ? ParameterBatch.CreateParameterBatch(parameters) : null;
         return FlightClient.SqlWithParamsAsync(sql, parameterBatch);

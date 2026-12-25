@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <RootNamespace>SpiceTest</RootNamespace>
+        <IsPackable>false</IsPackable>
+        <IsTestProject>true</IsTestProject>
+    </PropertyGroup>
+
+    <!-- Hosts the in-process Flight SQL server the tests talk to. -->
+    <ItemGroup>
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Apache.Arrow.Flight.AspNetCore" Version="22.1.0" />
+        <PackageReference Include="Grpc.AspNetCore" Version="2.71.0" />
+        <PackageReference Include="coverlet.collector" Version="6.0.0"/>
+        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0"/>
+        <PackageReference Include="NUnit" Version="3.14.0"/>
+        <PackageReference Include="NUnit.Analyzers" Version="3.9.0"/>
+        <PackageReference Include="NUnit3TestAdapter" Version="4.5.0"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="NUnit.Framework"/>
+    </ItemGroup>
+
+    <ItemGroup>
+        <Compile Include="..\SpiceTest\FlightSqlTestServer.cs" Link="FlightSqlTestServer.cs" />
+        <Compile Include="..\SpiceTest\GlobalSuppressions.cs" Link="GlobalSuppressions.cs" />
+        <Compile Include="..\SpiceTest\TestPki.cs" Link="TestPki.cs" />
+    </ItemGroup>
+
+    <!--
+        The reason this project exists: it runs the netstandard2.0 build of the SDK, the one an
+        application gets when it targets a framework the package has no specific build for.
+        SpiceTest runs the build for its own target framework.
+    -->
+    <ItemGroup>
+      <ProjectReference Include="..\Spice\Spice.csproj" SetTargetFramework="TargetFramework=netstandard2.0" />
+    </ItemGroup>
+
+</Project>

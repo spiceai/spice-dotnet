@@ -293,7 +293,7 @@ public class ParameterizedQueryTransportTest
     [Test]
     public async Task OverTls_WithAPrivateRootAndAClientCertificate_Succeeds()
     {
-        using var pki = new MtlsTest.TestPki();
+        using var pki = new TestPki();
         var state = new ServerState();
         await using var app = await StartServerAsync(state, pki.ServerCert, pki.CaCert, requireClientCertificate: true);
         using var client = new SpiceClientBuilder()
@@ -318,7 +318,7 @@ public class ParameterizedQueryTransportTest
     [Test]
     public async Task OverTls_WithAPrivateRoot_Succeeds_WhenNoClientCertificateIsRequired()
     {
-        using var pki = new MtlsTest.TestPki();
+        using var pki = new TestPki();
         var state = new ServerState();
         await using var app = await StartServerAsync(state, pki.ServerCert, pki.CaCert, requireClientCertificate: false);
         using var client = new SpiceClientBuilder()
@@ -336,7 +336,7 @@ public class ParameterizedQueryTransportTest
     [Test]
     public async Task OverTls_WithoutTheClientCertificate_Fails_WhenTheServerRequiresOne()
     {
-        using var pki = new MtlsTest.TestPki();
+        using var pki = new TestPki();
         var state = new ServerState();
         await using var app = await StartServerAsync(state, pki.ServerCert, pki.CaCert, requireClientCertificate: true);
         using var client = new SpiceClientBuilder()
@@ -352,7 +352,7 @@ public class ParameterizedQueryTransportTest
     [Test]
     public async Task OverTls_WithoutThePrivateRoot_Fails()
     {
-        using var pki = new MtlsTest.TestPki();
+        using var pki = new TestPki();
         var state = new ServerState();
         await using var app = await StartServerAsync(state, pki.ServerCert, pki.CaCert, requireClientCertificate: false);
         using var client = new SpiceClientBuilder()
