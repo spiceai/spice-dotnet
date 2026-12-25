@@ -789,7 +789,10 @@ public class ParameterizedQueryIntegrationTest
             Assert.That(ts.IsNull(0), Is.False);
             Assert.That(ts.GetValue(0), Is.EqualTo(nanos));
             Assert.That(type.Unit, Is.EqualTo(TimeUnit.Nanosecond));
-            Assert.That(type.Timezone, Is.Null);
+            // Param.Timestamp binds an instant, which the Arrow format encodes with the
+            // timezone "UTC". A timestamp with no timezone is a wall-clock time and is not
+            // the same value, so the round trip has to keep the timezone.
+            Assert.That(type.Timezone, Is.EqualTo("UTC"));
         });
     }
 
