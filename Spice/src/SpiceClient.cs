@@ -142,7 +142,10 @@ public class SpiceClient : IDisposable
         // would go to the default are refused.
         var tlsAskedFor = UseTls || TlsRootCertFile != null || hasCert || hasKey;
         var flightHasNoTls = !schemeRequiresTls;
-        var httpHasNoTls = HttpAddress.TrimStart().StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+        // Only an https address has TLS. The scheme is read the way the HTTP client reads it,
+        // which takes a backslash in an http address for a slash: "http:\\host" is plain http.
+        var httpHasNoTls = !(Uri.TryCreate(HttpAddress.Trim(), UriKind.Absolute, out var httpUri)
+                             && httpUri.Scheme == Uri.UriSchemeHttps);
         if (tlsAskedFor && flightHasNoTls && FlightAddressSetByCaller)
         {
             throw new InvalidOperationException(
@@ -157,30 +160,52 @@ public class SpiceClient : IDisposable
                 "Use https://, or remove the TLS settings.");
         }
 
-        if (tlsAskedFor && flightHasNoTls)
+        // Build() may run again on the builder that made this client, and it configures this
+        // same client. The transports are replaced together, and only once both exist, so that
+        // no later call can use one that was made from settings the caller has since changed.
+        SpiceFlightClient? flightClient = null;
+        SpiceHttpClient? httpClient = null;
+        string? flightRefusal = null;
+        string? httpRefusal = null;
+        try
         {
-            _flightRefusal =
-                $"TLS is asked for, but no Flight address was set, and the default '{FlightAddress}' does not use TLS. " +
-                "Pass a grpc+tls:// or https:// address to WithFlightAddress, or remove the TLS settings.";
+            if (tlsAskedFor && flightHasNoTls)
+            {
+                flightRefusal =
+                    $"TLS is asked for, but no Flight address was set, and the default '{FlightAddress}' does not use TLS. " +
+                    "Pass a grpc+tls:// or https:// address to WithFlightAddress, or remove the TLS settings.";
+            }
+            else
+            {
+                flightClient = new SpiceFlightClient(flightAddress, MaxRetries, AppId, ApiKey, UserAgent, useTls, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile, bearerAuth);
+            }
+
+            if (tlsAskedFor && httpHasNoTls)
+            {
+                // Creating the transport reads the certificate files, so that a file that cannot be
+                // read fails here, as it does for a client that uses the address.
+                new SpiceHttpClient(HttpAddress, ApiKey, UserAgent, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile).Dispose();
+                httpRefusal =
+                    $"TLS is asked for, but no HTTP address was set, and the default '{HttpAddress}' does not use TLS. " +
+                    "Pass an https:// address to WithHttpAddress, or remove the TLS settings.";
+            }
+            else
+            {
+                httpClient = new SpiceHttpClient(HttpAddress, ApiKey, UserAgent, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile);
+            }
         }
-        else
+        catch
         {
-            FlightClient = new SpiceFlightClient(flightAddress, MaxRetries, AppId, ApiKey, UserAgent, useTls, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile, bearerAuth);
+            flightClient?.Dispose();
+            throw;
         }
 
-        if (tlsAskedFor && httpHasNoTls)
-        {
-            // Creating the transport reads the certificate files, so that a file that cannot be
-            // read fails here, as it does for a client that uses the address.
-            new SpiceHttpClient(HttpAddress, ApiKey, UserAgent, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile).Dispose();
-            _httpRefusal =
-                $"TLS is asked for, but no HTTP address was set, and the default '{HttpAddress}' does not use TLS. " +
-                "Pass an https:// address to WithHttpAddress, or remove the TLS settings.";
-        }
-        else
-        {
-            HttpClient = new SpiceHttpClient(HttpAddress, ApiKey, UserAgent, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile);
-        }
+        // The transports of an earlier Build() are let go, not disposed: a call that another
+        // thread started on one of them before this Build() still runs to its end.
+        FlightClient = flightClient;
+        HttpClient = httpClient;
+        _flightRefusal = flightRefusal;
+        _httpRefusal = httpRefusal;
     }
 
     /// <summary>

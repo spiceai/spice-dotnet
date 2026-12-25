@@ -243,6 +243,77 @@ public class TlsAddressConsistencyTest
         });
     }
 
+    // System.Uri reads a backslash in an http address as a slash, so these are addresses
+    // without TLS that do not start with "http://". Only an https address has TLS.
+    [TestCase("http:\\\\127.0.0.1:8090")]
+    [TestCase("http:\\/127.0.0.1:8090")]
+    [TestCase("HTTP:\\\\127.0.0.1:8090")]
+    [TestCase("http:/127.0.0.1:8090")]
+    [TestCase("http:127.0.0.1:8090")]
+    [TestCase("ftp://127.0.0.1:8090")]
+    [TestCase("127.0.0.1:8090")]
+    public void TlsAskedFor_WithAnHttpAddressThatIsNotHttps_IsRefusedAtBuild(string address)
+    {
+        var builder = new SpiceClientBuilder()
+            .WithFlightAddress("grpc+tls://127.0.0.1:50051")
+            .WithHttpAddress(address)
+            .WithTls();
+
+        var thrown = Assert.Throws<InvalidOperationException>(() => builder.Build());
+
+        Assert.That(thrown!.Message, Does.Contain("HTTP address").And.Contain(address));
+    }
+
+    [TestCase("https://127.0.0.1:8090")]
+    [TestCase("HTTPS://127.0.0.1:8090")]
+    [TestCase("https:\\\\127.0.0.1:8090")]
+    public void TlsAskedFor_WithAnHttpsAddress_Builds(string address)
+    {
+        Assert.DoesNotThrow(() => new SpiceClientBuilder()
+            .WithFlightAddress("grpc+tls://127.0.0.1:50051")
+            .WithHttpAddress(address)
+            .WithTls()
+            .Build()
+            .Dispose());
+    }
+
+    // Build() configures the one client a builder holds. A second Build(), after TLS is asked
+    // for, must leave nothing from the first that a call could still use.
+    [TestCaseSource(nameof(TlsSettings))]
+    public void ABuilderBuiltAgainWithTlsAskedFor_KeepsNoTransportFromTheFirstBuild(string setting)
+    {
+        using var pki = new TestPki();
+        var builder = new SpiceClientBuilder().WithMaxRetries(0);
+        using var first = builder.Build();
+
+        using var second = Apply(builder, setting, pki).Build();
+
+        var flight = Assert.ThrowsAsync<InvalidOperationException>(async () => await second.SqlAsync("SELECT 1"));
+        var parameterized = Assert.ThrowsAsync<InvalidOperationException>(async () => await second.SqlWithParamsAsync("SELECT $1", 1L));
+        var http = Assert.ThrowsAsync<InvalidOperationException>(async () => await second.RefreshDatasetAsync("d"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(flight!.Message, Does.Contain("WithFlightAddress"));
+            Assert.That(parameterized!.Message, Does.Contain("WithFlightAddress"));
+            Assert.That(http!.Message, Does.Contain("WithHttpAddress"));
+        });
+    }
+
+    [Test]
+    public async Task ABuilderBuiltAgainWithoutTls_MakesItsCallsAgain()
+    {
+        var state = new ServerState { Result = ResultKind.Fixed };
+        await using var app = await StartServerAsync(state);
+        var builder = new SpiceClientBuilder().WithMaxRetries(0).WithTls();
+        using var refused = builder.Build();
+        Assert.ThrowsAsync<InvalidOperationException>(async () => await refused.SqlAsync("SELECT 1"));
+
+        using var plain = builder.WithTls(false).WithFlightAddress(FlightAddress(app)).Build();
+
+        using var reader = await plain.SqlAsync("SELECT 1");
+        Assert.That(state.Calls.Count(c => c.Rpc == DoGetRpc), Is.EqualTo(1));
+    }
+
     [Test]
     public void PlaintextAddresses_WithoutAnyTlsSetting_Build()
     {
