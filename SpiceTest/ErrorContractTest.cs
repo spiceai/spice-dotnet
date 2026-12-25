@@ -268,6 +268,20 @@ public class ErrorContractTest
     }
 
     [Test]
+    public async Task AnUnavailableRuntime_IsRetried_ThenThrown_ForAParameterizedQuery()
+    {
+        var state = new ServerState();
+        state.Failures[CreatePreparedStatement] = new Status(StatusCode.Unavailable, "try again");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app, maxRetries: 1);
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 1L));
+
+        AssertCarries(thrown, SpiceStatus.Unavailable, StatusCode.Unavailable, "try again");
+        Assert.That(state.Calls.Count(c => c.Rpc == CreatePreparedStatement), Is.EqualTo(2));
+    }
+
+    [Test]
     public async Task ARejectedQuery_IsNotRetried()
     {
         var state = new ServerState();

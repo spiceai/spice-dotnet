@@ -130,6 +130,21 @@ public class NetStandardBuildTest
     }
 
     [Test]
+    public void ValuesOfTypesNetStandardDoesNotHave_CannotBeBound()
+    {
+        // DateOnly, TimeOnly and Half do not exist in .NET Standard 2.0, so this build has no
+        // mapping for them even when the application runs on a runtime that has the types.
+        using var client = new SpiceClientBuilder().WithFlightAddress("grpc://127.0.0.1:1").WithMaxRetries(0).Build();
+
+        Assert.Multiple(() =>
+        {
+            Assert.Catch<ArgumentException>(() => client.SqlWithParamsAsync("SELECT $1", new DateOnly(2026, 1, 2)));
+            Assert.Catch<ArgumentException>(() => client.SqlWithParamsAsync("SELECT $1", new TimeOnly(1, 2, 3)));
+            Assert.Catch<ArgumentException>(() => client.SqlWithParamsAsync("SELECT $1", (Half)1.5f));
+        });
+    }
+
+    [Test]
     public async Task ParameterizedQuery_WithACustomRootCertificate_IsRefusedBeforeAnythingIsSent()
     {
         using var pki = new TestPki();

@@ -121,6 +121,29 @@ public class AsyncQueryTest
     }
 
     [Test]
+    public async Task Test_GetResultsAsync_CancelledWhileFetchingAnEmptyResult_Throws()
+    {
+        await using var server = await AsyncQueryTestServer.StartAsync();
+        using var cancellation = new CancellationTokenSource();
+        server.On(AsyncQueryActions.Submit, _ => """{"query_id":"q-3c","status":"PENDING"}""");
+        server.On(AsyncQueryActions.GetStatus, _ =>
+            """{"query_id":"q-3c","status":"SUCCEEDED","result":{"total_row_count":0,"total_chunk_count":0}}""");
+        // The caller gives up while the runtime is still answering the request for the first chunk.
+        server.On(AsyncQueryActions.GetResult, _ =>
+        {
+            cancellation.Cancel();
+            Thread.Sleep(TimeSpan.FromMilliseconds(500));
+            return "{}";
+        });
+
+        using var client = server.BuildClient();
+        var query = await client.QueryAsync("SELECT 1 WHERE false");
+
+        // A cancelled fetch is not an empty result.
+        Assert.CatchAsync<OperationCanceledException>(async () => await query.GetResultsAsync(cancellation.Token));
+    }
+
+    [Test]
     public async Task Test_GetResultsAsync_OneChunk_DecodesData()
     {
         var chunk = BuildInt64Chunk("n", new long[] { 1, 2, 3 });
