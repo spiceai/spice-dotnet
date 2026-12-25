@@ -25,6 +25,8 @@ using Grpc.Core;
 using NUnit.Framework;
 using Spice;
 using Spice.Errors;
+using Spice.Flight;
+using Spice.Params;
 using static SpiceTest.FlightSqlTestServer;
 
 namespace SpiceTest;
@@ -276,6 +278,105 @@ public class ErrorContractTest
 
         Assert.That(thrown, Is.InstanceOf<SpiceException>());
         AssertCarries((SpiceException)thrown!, SpiceStatus.InvalidArgument, StatusCode.InvalidArgument, "bad query");
+    }
+
+    // A runtime that refuses the bind ends the call while the parameters may still be on their
+    // way. Whichever the client notices first, the status is the one the runtime answered with.
+    [Test]
+    public async Task ARefusedBind_ReportsTheRuntimesStatus_EveryTime()
+    {
+        const int workers = 16;
+        const int attemptsEach = 50;
+        var state = new ServerState();
+        state.Failures[DoPutRpc] = new Status(StatusCode.InvalidArgument, "DoPut was refused");
+        await using var app = await StartServerAsync(state);
+
+        var others = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await Task.WhenAll(Enumerable.Range(0, workers).Select(_ => Task.Run(async () =>
+        {
+            for (var attempt = 0; attempt < attemptsEach; attempt++)
+            {
+                // A new client each time: the refusal then also meets a connection that is new.
+                using var client = ClientFor(app);
+                try
+                {
+                    using var result = await client.SqlWithParamsAsync("SELECT $1", 7L);
+                    others.Enqueue("no failure");
+                }
+                catch (SpiceException e) when (e.Status == SpiceStatus.InvalidArgument && e.Message == "DoPut was refused")
+                {
+                }
+                catch (Exception e)
+                {
+                    others.Enqueue(e.ToString());
+                }
+            }
+        })));
+
+        Assert.That(
+            others,
+            Is.Empty,
+            $"{others.Count} of {workers * attemptsEach} refused binds reported something else; the first: {others.FirstOrDefault()}");
+    }
+
+    // The close of a prepared statement runs in the background. A client that is disposed
+    // while one is still on its way must let it go out first, or the statement stays open on
+    // the runtime.
+    [Test]
+    public async Task AClientDisposedRightAfterAFailedQuery_StillClosesTheStatement()
+    {
+        const int attempts = 40;
+        var state = new ServerState();
+        state.Failures[GetFlightInfoRpc] = new Status(StatusCode.InvalidArgument, "bad sql");
+        await using var app = await StartServerAsync(state);
+
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            var client = ClientFor(app);
+            Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 7L));
+            client.Dispose();
+        }
+
+        await WaitForAsync(() => state.ClosedHandles.Count == attempts);
+        Assert.That(state.ClosedHandles, Has.Count.EqualTo(attempts));
+    }
+
+    [Test]
+    public async Task AClientDisposedRightAfterItsResult_StillClosesTheStatement()
+    {
+        const int attempts = 40;
+        var state = new ServerState();
+        await using var app = await StartServerAsync(state);
+
+        for (var attempt = 0; attempt < attempts; attempt++)
+        {
+            var client = ClientFor(app);
+            var result = await client.SqlWithParamsAsync("SELECT $1", 7L);
+            result.Dispose();
+            client.Dispose();
+        }
+
+        await WaitForAsync(() => state.ClosedHandles.Count == attempts);
+        Assert.That(state.ClosedHandles, Has.Count.EqualTo(attempts));
+    }
+
+    [Test]
+    public async Task ARuntimeThatNeverAnswersTheClose_DoesNotHoldADisposeForLong()
+    {
+        var state = new ServerState { HoldClose = true };
+        state.Failures[GetFlightInfoRpc] = new Status(StatusCode.InvalidArgument, "bad sql");
+        await using var app = await StartServerAsync(state);
+        var client = new SpiceFlightClient(app.Urls.First(), 0, null, null, null, useTls: false)
+        {
+            CloseDrainTimeout = TimeSpan.FromMilliseconds(300),
+        };
+        using var parameters = ParameterBatch.CreateParameterBatch(new object?[] { 1L });
+        Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", parameters));
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        client.Dispose();
+
+        Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
     }
 
     [Test]

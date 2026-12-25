@@ -60,6 +60,15 @@ internal class SpiceFlightClient : IDisposable
     internal static readonly TimeSpan CloseStatementTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>
+    /// How long <see cref="Dispose()"/> waits for closes of prepared statements that are still on
+    /// their way. A close takes one round trip; a runtime that does not answer must not hold a
+    /// dispose for long.
+    /// </summary>
+    internal TimeSpan CloseDrainTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    private readonly HashSet<Task> _pendingCloses = new();
+
+    /// <summary>
     /// How long a sign-in that carried no token in its headers may take to end. Without a bound,
     /// a runtime that never ends it would hold <c>Build()</c> forever.
     /// </summary>
@@ -244,15 +253,6 @@ internal class SpiceFlightClient : IDisposable
     }
 
     /// <summary>
-    /// Reads the authorization token from the handshake trailers, if the call
-    /// completed far enough for them to be available.
-    /// </summary>
-    /// <param name="stream">The handshake call</param>
-    /// <param name="failure">The failure that prevented reading the trailers, if any</param>
-    /// <returns>The token entry, or null</returns>
-    internal static Metadata.Entry? TryGetTrailerToken(
-        AsyncDuplexStreamingCall<FlightHandshakeRequest, FlightHandshakeResponse> stream,
-    /// <summary>
     /// Sees a handshake that carried no token in its headers to its end, bounded by
     /// <see cref="SignInCompletionTimeout"/>, and reads the token from its trailers.
     /// </summary>
@@ -294,6 +294,15 @@ internal class SpiceFlightClient : IDisposable
         return new SpiceException(status, $"{what}: {DescribeRpcFailure(ex)}", ex);
     }
 
+    /// <summary>
+    /// Reads the authorization token from the handshake trailers, if the call
+    /// completed far enough for them to be available.
+    /// </summary>
+    /// <param name="stream">The handshake call</param>
+    /// <param name="failure">The failure that prevented reading the trailers, if any</param>
+    /// <returns>The token entry, or null</returns>
+    internal static Metadata.Entry? TryGetTrailerToken(
+        AsyncDuplexStreamingCall<FlightHandshakeRequest, FlightHandshakeResponse> stream,
         out Exception? failure)
     {
         failure = null;
@@ -492,8 +501,22 @@ internal class SpiceFlightClient : IDisposable
     {
         var descriptor = FlightDescriptor.CreateCommandDescriptor(FlightSqlMessages.PreparedStatementQuery(handle));
         using var call = _flightClient.StartPut(descriptor);
-        await call.RequestStream.WriteAsync(parameters).ConfigureAwait(false);
-        await call.RequestStream.CompleteAsync().ConfigureAwait(false);
+        try
+        {
+            await call.RequestStream.WriteAsync(parameters).ConfigureAwait(false);
+            await call.RequestStream.CompleteAsync().ConfigureAwait(false);
+        }
+        catch (SpiceException)
+        {
+            // A runtime that refuses the bind ends the call, and a write that is still under way
+            // is cancelled with it. Why the call ended is what the runtime answered, and that is
+            // on the response: reading it throws the runtime's status.
+            while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+            {
+            }
+
+            throw;
+        }
 
         var current = handle;
         while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
@@ -513,11 +536,12 @@ internal class SpiceFlightClient : IDisposable
     /// Asks the runtime to close a prepared statement, without waiting for the answer. Closing
     /// is a courtesy: the runtime drops the statement with the session anyway. A failure here
     /// must hide neither the result the caller already has nor the error that is on its way,
-    /// and the call is bounded by <see cref="CloseStatementTimeout"/>.
+    /// and the call is bounded by <see cref="CloseStatementTimeout"/>. A client that is disposed
+    /// while a close is on its way waits for it, for at most <see cref="CloseDrainTimeout"/>.
     /// </summary>
     private void ClosePreparedStatementInBackground(ByteString handle)
     {
-        _ = Task.Run(async () =>
+        var close = Task.Run(async () =>
         {
             try
             {
@@ -534,6 +558,24 @@ internal class SpiceFlightClient : IDisposable
             {
             }
         });
+
+        // Dispose waits a moment for the closes that are still on their way.
+        lock (_pendingCloses)
+        {
+            _pendingCloses.Add(close);
+        }
+
+        _ = close.ContinueWith(
+            done =>
+            {
+                lock (_pendingCloses)
+                {
+                    _pendingCloses.Remove(done);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     /// <summary>
@@ -600,6 +642,20 @@ internal class SpiceFlightClient : IDisposable
 
         if (disposing)
         {
+            // A close that is still on its way would be cut off with the channel, and the
+            // statement would stay open on the runtime until its session ends.
+            Task[] pending;
+            lock (_pendingCloses)
+            {
+                pending = _pendingCloses.ToArray();
+            }
+
+            if (pending.Length > 0)
+            {
+                // The closes swallow their own failures, so this only ever runs out of time.
+                Task.WaitAll(pending, CloseDrainTimeout);
+            }
+
             // FlightClient doesn't implement IDisposable, but its underlying channel does
             _channel?.Dispose();
             _httpClient?.Dispose();
