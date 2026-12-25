@@ -50,7 +50,6 @@ public class FlightQueryTest
         }
         else
         {
-            // CI passes an empty string when the secret is not available, so treat blank like unset.
             if (string.IsNullOrWhiteSpace(ApiKey))
             {
                 Assert.Ignore("Skipping test: SCP_SPICEAI_TPCH_API_KEY environment variable not set or empty.");
