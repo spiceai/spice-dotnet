@@ -35,6 +35,9 @@ internal sealed class TestPki : IDisposable
 {
     public X509Certificate2 CaCert { get; }
     public X509Certificate2 ServerCert { get; }
+
+    /// <summary>A certificate from the same CA that names another host, not 127.0.0.1.</summary>
+    public X509Certificate2 OtherHostServerCert { get; }
     public string ClientCertFile { get; }
     public string ClientKeyFile { get; }
     public string CaCertFile { get; }
@@ -59,6 +62,8 @@ internal sealed class TestPki : IDisposable
         CaCert = caRequest.CreateSelfSigned(_notBefore, _notAfter);
 
         ServerCert = MakeUsableAsServerCertificateOnWindows(IssueLeaf("CN=127.0.0.1", isServer: true));
+        OtherHostServerCert = MakeUsableAsServerCertificateOnWindows(
+            IssueLeaf("CN=other.example", isServer: true, dnsName: "other.example"));
         var (clientCertPem, clientKeyPem) = IssueLeafPem("CN=spice-dotnet-test-client");
 
         CaCertFile = Path.Combine(_tempDir, "ca.pem");
@@ -71,7 +76,7 @@ internal sealed class TestPki : IDisposable
         File.WriteAllText(ClientKeyFile, clientKeyPem);
     }
 
-    private X509Certificate2 IssueLeaf(string subject, bool isServer)
+    private X509Certificate2 IssueLeaf(string subject, bool isServer, string? dnsName = null)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest(subject, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -82,7 +87,15 @@ internal sealed class TestPki : IDisposable
         if (isServer)
         {
             var sanBuilder = new SubjectAlternativeNameBuilder();
-            sanBuilder.AddIpAddress(IPAddress.Loopback);
+            if (dnsName == null)
+            {
+                sanBuilder.AddIpAddress(IPAddress.Loopback);
+            }
+            else
+            {
+                sanBuilder.AddDnsName(dnsName);
+            }
+
             request.CertificateExtensions.Add(sanBuilder.Build());
         }
 
@@ -131,6 +144,7 @@ internal sealed class TestPki : IDisposable
     {
         CaCert.Dispose();
         ServerCert.Dispose();
+        OtherHostServerCert.Dispose();
         try
         {
             Directory.Delete(_tempDir, recursive: true);

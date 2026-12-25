@@ -83,13 +83,7 @@ internal class SpiceHttpClient : ISpiceHttpClient
                 var caCert = new System.Security.Cryptography.X509Certificates.X509Certificate2(tlsRootCertFile);
 #pragma warning restore SYSLIB0057
                 handler.SslOptions.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
-                {
-                    if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-                    if (cert == null || chain == null) return false;
-                    chain.ChainPolicy.TrustMode = System.Security.Cryptography.X509Certificates.X509ChainTrustMode.CustomRootTrust;
-                    chain.ChainPolicy.CustomTrustStore.Add(caCert);
-                    return chain.Build(new System.Security.Cryptography.X509Certificates.X509Certificate2(cert));
-                };
+                    CustomRootCertificateValidator.Validate(caCert, cert, chain, errors);
             }
             _httpClient = new HttpClient(handler);
         }

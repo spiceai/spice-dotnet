@@ -363,4 +363,38 @@ public class ParameterizedQueryTransportTest
         Assert.That(async () => await client.SqlWithParamsAsync("SELECT $1", 5L), Throws.InstanceOf<SpiceException>());
         Assert.That(state.Calls, Is.Empty);
     }
+
+    // A private root vouches for the chain, not for the name: the certificate must still be
+    // for the host the client connects to (RFC 9110 section 4.3.4, RFC 9525).
+    [Test]
+    public async Task OverTls_ACertificateForAnotherHost_IsRefused_ForAParameterizedQuery()
+    {
+        using var pki = new TestPki();
+        var state = new ServerState();
+        await using var app = await StartServerAsync(state, pki.OtherHostServerCert, pki.CaCert, requireClientCertificate: false);
+        using var client = new SpiceClientBuilder()
+            .WithFlightAddress(FlightAddress(app, tls: true))
+            .WithTlsRootCertificate(pki.CaCertFile)
+            .WithMaxRetries(0)
+            .Build();
+
+        Assert.That(async () => await client.SqlWithParamsAsync("SELECT $1", 5L), Throws.InstanceOf<SpiceException>());
+        Assert.That(state.Calls, Is.Empty);
+    }
+
+    [Test]
+    public async Task OverTls_ACertificateForAnotherHost_IsRefused_ForSqlAsync()
+    {
+        using var pki = new TestPki();
+        var state = new ServerState();
+        await using var app = await StartServerAsync(state, pki.OtherHostServerCert, pki.CaCert, requireClientCertificate: false);
+        using var client = new SpiceClientBuilder()
+            .WithFlightAddress(FlightAddress(app, tls: true))
+            .WithTlsRootCertificate(pki.CaCertFile)
+            .WithMaxRetries(0)
+            .Build();
+
+        Assert.That(async () => await client.SqlAsync("SELECT 1"), Throws.InstanceOf<SpiceException>());
+        Assert.That(state.Calls, Is.Empty);
+    }
 }

@@ -93,13 +93,7 @@ internal class SpiceFlightClient : IDisposable
                     var caCert = new X509Certificate2(tlsRootCertFile);
 #pragma warning restore SYSLIB0057
                     handler.SslOptions.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
-                    {
-                        if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-                        if (cert == null || chain == null) return false;
-                        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                        chain.ChainPolicy.CustomTrustStore.Add(caCert);
-                        return chain.Build(new X509Certificate2(cert));
-                    };
+                        CustomRootCertificateValidator.Validate(caCert, cert, chain, errors);
                 }
                 transport = handler;
             }
@@ -152,13 +146,7 @@ internal class SpiceFlightClient : IDisposable
                     var caCert = new X509Certificate2(tlsRootCertFile);
 #pragma warning restore SYSLIB0057
                 handler.SslOptions.RemoteCertificateValidationCallback = (sender, cert, chain, errors) =>
-                {
-                    if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-                    if (cert == null || chain == null) return false;
-                    chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                    chain.ChainPolicy.CustomTrustStore.Add(caCert);
-                    return chain.Build(new X509Certificate2(cert));
-                };
+                    CustomRootCertificateValidator.Validate(caCert, cert, chain, errors);
             }
             messageHandler = handler;
         }

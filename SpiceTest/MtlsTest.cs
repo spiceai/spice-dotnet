@@ -221,6 +221,20 @@ public class MtlsTest
     }
 
     [Test]
+    public async Task Test_Tls_Fails_WhenTheCertificateIsForAnotherHost()
+    {
+        using var pki = new TestPki();
+        await using var server = new MtlsTestServer(pki.OtherHostServerCert, pki.CaCert, requireClientCert: false);
+
+        using var client = new SpiceClientBuilder()
+            .WithHttpAddress($"https://127.0.0.1:{server.Port}")
+            .WithTlsRootCertificate(pki.CaCertFile)
+            .Build();
+
+        Assert.ThrowsAsync<HttpRequestException>(async () => await client.SearchAsync(new SearchRequest("test")));
+    }
+
+    [Test]
     public void Test_Build_ThrowsWhenClientKeyFileMissingButCertFileProvided()
     {
         using var pki = new TestPki();
