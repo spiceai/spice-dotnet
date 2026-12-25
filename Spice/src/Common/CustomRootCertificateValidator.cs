@@ -32,6 +32,16 @@ namespace Spice.Common;
 /// Validates the certificate of a server when the client is configured with its own root
 /// certificate. The Flight channel and the HTTP client both use it.
 /// </summary>
+/// <remarks>
+/// A certificate is accepted when both of these hold:
+/// <list type="bullet">
+/// <item>it is for the host the client connects to, which the platform has already checked
+/// and reports in <c>errors</c>;</item>
+/// <item>its chain ends in the configured root. The configured root is the only trust anchor:
+/// the system trust store is not consulted, so a certificate that only a system root vouches
+/// for is refused.</item>
+/// </list>
+/// </remarks>
 internal static class CustomRootCertificateValidator
 {
     /// <summary>
@@ -39,22 +49,28 @@ internal static class CustomRootCertificateValidator
     /// </summary>
     /// <param name="root">The root certificate the client was configured with</param>
     /// <param name="certificate">The certificate the server presented</param>
-    /// <param name="chain">The chain the platform built for it</param>
+    /// <param name="chain">The chain the platform built for it, with the policy of the connection</param>
     /// <param name="errors">What the platform's own validation found</param>
     /// <returns>True when the certificate is accepted</returns>
     internal static bool Validate(
         X509Certificate2 root, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
     {
-        if (errors == SslPolicyErrors.None) return true;
-
-        // The configured root can vouch for the chain only. A certificate for another host,
-        // or a missing one, is refused whatever it chains to.
-        if (errors != SslPolicyErrors.RemoteCertificateChainErrors) return false;
+        // A certificate for another host, or a missing one, is refused whatever it chains to.
+        // A chain error is not decisive either way: the platform judged the chain against the
+        // system trust store, and the chain is judged again below against the configured root.
+        if ((errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None) return false;
         if (certificate == null || chain == null) return false;
 
         chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         chain.ChainPolicy.CustomTrustStore.Add(root);
-        return chain.Build(new X509Certificate2(certificate));
+
+        if (certificate is X509Certificate2 presented)
+        {
+            return chain.Build(presented);
+        }
+
+        using var copy = new X509Certificate2(certificate);
+        return chain.Build(copy);
     }
 }
 #endif
