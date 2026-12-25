@@ -36,8 +36,23 @@ using Spice;
 
 using var client = new SpiceClientBuilder().Build();
 
-var data = await client.SqlAsync("SELECT * FROM my_table LIMIT 10;");
+using var data = await client.SqlAsync("SELECT * FROM my_table LIMIT 10;");
+
+await foreach (var batch in data)
+{
+    // Process each Arrow RecordBatch...
+}
 ```
+
+`SqlAsync` and `SqlWithParamsAsync` return a `QueryResultReader` (namespace `Spice.Query`). It streams the result as
+Arrow record batches:
+
+- `Schema` is the schema of the result.
+- `await foreach` reads every batch. Pass a token with `data.WithCancellation(token)`.
+- `ReadNextRecordBatchAsync(cancellationToken)` reads one batch and returns `null` at the end of the result.
+- The reader implements Arrow's `IArrowArrayStream`, so it can be passed to code that takes one.
+- A read stops when its token is cancelled and throws `OperationCanceledException`. The result cannot be read further after that.
+- Dispose the reader when you are done with it, also when you stop before the end of the result.
 
 ##### Parameterized Queries with Positional Placeholders
 
@@ -57,7 +72,7 @@ var data = await client.SqlWithParamsAsync(
 );
 
 // Read the results as Arrow data
-while (await data!.ReadNextRecordBatchAsync() is { } batch)
+await foreach (var batch in data)
 {
     // Process batch...
 }
@@ -109,11 +124,11 @@ var data = await client.SqlWithParamsAsync(
 
 #### Error Handling
 
-A query that fails throws `SpiceException`. `SqlAsync`, `SqlWithParamsAsync` and the async query methods throw it, and so does a read from one of their result streams when the stream breaks before its end.
+A call to the runtime that fails throws `SpiceException`. Every method that talks to the runtime throws it: `SqlAsync`, `SqlWithParamsAsync`, the async query methods, and the HTTP methods (`RefreshDatasetAsync`, `SearchAsync`, `GetRuntimeStatusAsync`, `ListActiveQueriesAsync`, `CancelActiveQueryAsync`, `NsqlAsync` and `NsqlGenerateSqlAsync`). A read from a result also throws it when the stream breaks before its end.
 
-- `Status` is a `SpiceStatus` that says why the query failed.
+- `Status` is a `SpiceStatus` that says why the call failed.
 - `Message` is the message the runtime sent.
-- `InnerException` is the error of the underlying connection.
+- `InnerException` is the error of the underlying connection, when there is one.
 
 ```csharp
 using Spice;
@@ -135,24 +150,32 @@ catch (SpiceException e) when (e.Status == SpiceStatus.Unavailable)
 }
 ```
 
-Each `SpiceStatus` has the name and the meaning of the [gRPC status code](https://grpc.io/docs/guides/status-codes/) the runtime reported. The ones you are most likely to see:
+Each `SpiceStatus` has the name and the meaning of a [gRPC status code](https://grpc.io/docs/guides/status-codes/). A Flight call reports the code the runtime sent. An HTTP call reports the status that matches the HTTP status code of the response, so a failure reads the same on both:
 
-| `SpiceStatus` | When |
-| --- | --- |
-| `InvalidArgument` | The runtime rejected the query: invalid SQL, an unknown table or column, or a missing parameter value. |
-| `FailedToAuthenticate` | The runtime did not accept the API key (gRPC `UNAUTHENTICATED`), or `Build()` could not sign in to Spice Cloud. |
-| `PermissionDenied` | The API key is valid but does not allow the operation. |
-| `Unavailable` | The runtime could not be reached, or is not serving requests. |
-| `ResourceExhausted` | A limit was exceeded, such as a rate limit or the size of a message. |
-| `Internal`, `Unknown` | The runtime reported an error of its own, or answered in a way the SDK could not use. |
+| `SpiceStatus` | When | HTTP status code |
+| --- | --- | --- |
+| `InvalidArgument` | The runtime rejected the request: invalid SQL, an unknown table or column, a missing parameter value. | 400, 422 |
+| `FailedToAuthenticate` | The runtime did not accept the API key (gRPC `UNAUTHENTICATED`). | 401 |
+| `PermissionDenied` | The API key is valid but does not allow the operation. | 403 |
+| `NotFound` | What the request names does not exist. | 404 |
+| `FailedPrecondition` | The runtime is not in a state to do what was asked. | 409 |
+| `ResourceExhausted` | A limit was exceeded, such as a rate limit or the size of a message. | 429 |
+| `Unavailable` | The runtime could not be reached, or is not serving requests. | 502, 503 |
+| `DeadlineExceeded` | The runtime, or the request, ran out of time. | 408, 504 |
+| `Unimplemented` | The runtime does not support the operation. | 501 |
+| `Internal` | The runtime reported an error of its own, or answered in a way the SDK could not read. | 500 |
+| `Cancelled` | The call was cancelled, and not by the caller's token. | 499 |
+| `Unknown` | The failure fits none of the others. | any other |
 
-The other values are `Cancelled`, `DeadlineExceeded`, `NotFound`, `AlreadyExists`, `FailedPrecondition`, `Aborted`, `OutOfRange`, `Unimplemented` and `DataLoss`.
+The other values are `AlreadyExists`, `Aborted`, `OutOfRange` and `DataLoss`.
+
+`Build()` signs in to Spice Cloud when it is given a Spice Cloud key. It throws `SpiceException` with `FailedToAuthenticate` when the key is refused, and with the status of what went wrong otherwise, such as `Unavailable` when Spice Cloud cannot be reached.
 
 Other failures use the standard .NET exceptions:
 
-- Cancelling a call or a read through its `CancellationToken` throws `OperationCanceledException`. Cancelling a read ends its stream. The reader that `SqlAsync` returns observes a token only until its first batch arrives.
-- An invalid argument, such as empty SQL or a parameter of a type that cannot be bound, throws `ArgumentException` before anything is sent.
-- The HTTP methods (`RefreshDatasetAsync`, `SearchAsync`, `GetRuntimeStatusAsync` and the others) throw `HttpRequestException` for a failed request and `JsonException` for a response they cannot read.
+- Cancelling a call or a read through its `CancellationToken` throws `OperationCanceledException`. Cancelling a read ends its result.
+- An invalid argument throws `ArgumentException` before anything is sent: empty SQL, a parameter of a type that cannot be bound, or a `Param` whose value its Arrow type cannot carry, such as `new Param("abc", new Int32Type())`.
+- A configuration that cannot work throws from `Build()`; see [Custom Connection Settings](#custom-connection-settings).
 
 `SqlAsync` and `SqlWithParamsAsync` repeat a call that fails with `Unavailable`, `DeadlineExceeded`, `Aborted`, `Internal` or `Unknown`, up to the number of times set with `WithMaxRetries` (3 by default), before they throw.
 
@@ -282,7 +305,7 @@ opentelemetry  127.0.0.1:50051    Ready
 `Status` is a `ComponentStatus` (`Initializing`, `Ready`, `Disabled`, `Error`, `Refreshing`,
 `ShuttingDown`, or `NotLoaded`). A state this SDK version does not recognize reads as `Unknown`,
 and `StatusText` keeps the value the runtime sent. Unlike the probes above,
-`GetRuntimeStatusAsync` throws `HttpRequestException` when the runtime is unreachable.
+`GetRuntimeStatusAsync` throws `SpiceException` with `SpiceStatus.Unavailable` when the runtime is unreachable.
 
 #### Custom Connection Settings
 
@@ -306,15 +329,24 @@ using var tlsClient = new SpiceClientBuilder()
 `WithFlightAddress` accepts `grpc://`, `grpc+tcp://`, `grpc+tls://`, `http://`, and `https://` addresses.
 `grpc+tls://` and `https://` connect over TLS. Any other scheme throws an `ArgumentException`.
 
+TLS is asked for with `WithTls()`, `WithTlsRootCertificate` or `WithTlsClientCertificate`. An address passed to
+`WithFlightAddress` or `WithHttpAddress` whose scheme has no TLS (`grpc://`, `grpc+tcp://`, `http://`) contradicts
+that, and `Build()` throws `InvalidOperationException` instead of connecting without TLS. An address that is not
+set stays at its local default (`http://localhost:50051`, `http://localhost:8090`) and is not checked, so set both
+addresses when both are used over TLS.
+
 The Flight client accepts messages of up to 100 MiB, the same limit the runtime applies to messages it receives.
 The runtime sends each record batch as one message, so a batch of wide rows (nested columns, long strings) can be larger than gRPC's default of 4 MiB.
 
 For a runtime whose certificate is signed by a private CA, or one that requires client certificates (mTLS), pass
 the PEM files. On .NET 10 and later they apply to every call: `SqlAsync`, `SqlWithParamsAsync`, and the HTTP methods.
 
-The .NET Standard 2.0 build of the SDK cannot apply them. In that build `SqlWithParamsAsync` throws
-`NotSupportedException` when either is configured, and `SqlAsync` and the HTTP methods use the system trust store and
-present no client certificate. An application that targets .NET 8 or .NET 9 gets the .NET Standard 2.0 build.
+With `WithTlsRootCertificate`, the CA in the file is the only trust anchor: the system certificate store is not
+used. The server's certificate must chain to that CA and must be issued for the host in the address.
+
+The .NET Standard 2.0 build of the SDK cannot apply them. In that build `Build()` throws `NotSupportedException`
+when either is configured. Without them, that build verifies the server against the system trust store. An
+application that targets .NET 8 or .NET 9 gets the .NET Standard 2.0 build.
 
 ```csharp
 using var mtlsClient = new SpiceClientBuilder()
@@ -525,6 +557,8 @@ var data = await client.SqlAsync("SELECT * FROM tpch.customer LIMIT 10;");
 ```
 
 **Important**: Always dispose of `SpiceClient` instances to prevent resource leaks, especially in long-running applications or when creating multiple client instances.
+
+Dispose each `QueryResultReader` as well. Disposing the reader of a parameterized query closes its prepared statement on the runtime. Disposing the client waits up to five seconds for closes that are still on their way.
 
 ## Documentation
 
