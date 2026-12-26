@@ -62,7 +62,7 @@ internal class SpiceHttpClient : ISpiceHttpClient
         ThrowHelper.ThrowIfNullOrWhiteSpace(httpAddress, nameof(httpAddress));
 #endif
 
-        _httpAddress = httpAddress;
+        _httpAddress = httpAddress.TrimEnd('/');
 
 #if NET8_0_OR_GREATER
         if (tlsClientCertFile != null || tlsRootCertFile != null)
@@ -107,7 +107,7 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// </summary>
     internal SpiceHttpClient(string httpAddress, string? apiKey, string? userAgent, HttpMessageHandler handler)
     {
-        _httpAddress = httpAddress;
+        _httpAddress = httpAddress.TrimEnd('/');
         _httpClient = new HttpClient(handler);
         ApplyDefaultHeaders(_httpClient, apiKey, userAgent);
     }
