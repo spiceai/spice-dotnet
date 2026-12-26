@@ -97,7 +97,7 @@ internal static class ParameterBatch
             ulong => new UInt64Type(),
             float => new FloatType(),
             double => new DoubleType(),
-            decimal => new Decimal128Type(38, 10),
+            decimal dec => InferDecimalType(dec),
             string => new StringType(),
             byte[] => new BinaryType(),
             DateTime => new TimestampType(TimeUnit.Microsecond, TimeZoneInfo.Utc.Id),
@@ -110,6 +110,25 @@ internal static class ParameterBatch
 #endif
             _ => throw new ArgumentException($"Unsupported parameter type: {value.GetType().FullName}")
         };
+    }
+
+    /// <summary>
+    /// The Decimal128 type a bare <see cref="decimal"/> binds as: precision 38 and scale 10,
+    /// with the scale raised to the value's own when it has more than 10 fractional digits and
+    /// lowered when its integer part has more than 28 digits. A <see cref="decimal"/> holds at
+    /// most 29 significant digits, so it always fits.
+    /// </summary>
+    private static Decimal128Type InferDecimalType(decimal value)
+    {
+        const int precision = 38;
+        const int defaultScale = 10;
+        int valueScale = (decimal.GetBits(value)[3] >> 16) & 0xFF;
+        int integerDigits = 0;
+        for (var rest = Math.Abs(decimal.Truncate(value)); rest >= 1m; rest = decimal.Truncate(rest / 10m))
+        {
+            integerDigits++;
+        }
+        return new Decimal128Type(precision, Math.Max(valueScale, Math.Min(defaultScale, precision - integerDigits)));
     }
 
     /// <summary>
