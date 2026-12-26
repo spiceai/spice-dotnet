@@ -597,6 +597,28 @@ public class ErrorContractTest
         });
     }
 
+    // A repeat starts again from creating the statement: the statement and the values of
+    // its parameters go to the runtime once more.
+    [Test]
+    public async Task ARepeatedStep_SendsTheStatementAndItsParametersAgain()
+    {
+        var state = new ServerState();
+        state.Failures[GetFlightInfoRpc] = new Status(StatusCode.Unavailable, "try again");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app, maxRetries: 1);
+
+        Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 1L));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.Queries, Is.EqualTo(TheStatementTwice));
+            Assert.That(state.Calls.Count(c => c.Rpc == CreatePreparedStatement), Is.EqualTo(2));
+            Assert.That(state.Calls.Count(c => c.Rpc == DoPutRpc), Is.EqualTo(2));
+        });
+    }
+
+    private static readonly string[] TheStatementTwice = { "SELECT $1", "SELECT $1" };
+
     [Test]
     public async Task ARejectedQuery_IsNotRetried()
     {
