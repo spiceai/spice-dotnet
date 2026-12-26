@@ -22,7 +22,6 @@ SOFTWARE.
 
 
 using System.Reflection;
-using Apache.Arrow.Ipc;
 using Spice;
 using Spice.Query;
 
@@ -106,24 +105,20 @@ public class PublicApiTest
     }
 
     /// <summary>
-    /// The methods that stream a result return the same reader, and what
-    /// <see cref="AsyncQuery.GetResultsAsync"/> returns can be read the same way.
+    /// Every method that returns the result of a query returns the same reader, so code that
+    /// reads results does not depend on which method produced them.
     /// </summary>
     [Test]
-    public void EveryQueryMethod_ReturnsAnArrowArrayStream()
+    public void EveryQueryMethod_ReturnsTheSameReader()
     {
-        var streaming = typeof(SpiceClient).GetMethods()
+        var returnTypes = typeof(SpiceClient).GetMethods()
             .Where(method => method.Name is nameof(SpiceClient.SqlAsync) or nameof(SpiceClient.SqlWithParamsAsync))
             .Select(method => method.ReturnType)
+            .Append(typeof(AsyncQuery).GetMethod(nameof(AsyncQuery.GetResultsAsync))!.ReturnType)
             .ToArray();
-        var asyncResults = typeof(AsyncQuery).GetMethod(nameof(AsyncQuery.GetResultsAsync))!.ReturnType;
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(streaming, Has.Length.EqualTo(3));
-            Assert.That(streaming, Is.All.EqualTo(typeof(Task<QueryResultReader>)));
-            Assert.That(asyncResults, Is.EqualTo(typeof(Task<IArrowArrayStream>)));
-        });
+        Assert.That(returnTypes, Has.Length.EqualTo(4));
+        Assert.That(returnTypes, Is.All.EqualTo(typeof(Task<QueryResultReader>)));
     }
 
     /// <summary>

@@ -84,17 +84,27 @@ public sealed class AsyncQuery
     }
 
     /// <summary>
-    /// Waits for the query to complete and returns its results as an Apache Arrow stream.
-    /// The caller must dispose the returned stream.
+    /// Waits for the query to complete, fetches its results, and returns them as a
+    /// <see cref="QueryResultReader"/>, the type <see cref="SpiceClient.SqlAsync"/> returns.
+    /// The caller must dispose the returned reader.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// If the query does not succeed, this throws an <see cref="InvalidOperationException"/>
     /// describing the terminal status, including the runtime's error message when available.
+    /// </para>
+    /// <para>
+    /// The whole result is fetched before this returns, so reading from the reader does not
+    /// call the runtime. Each batch read from it belongs to the caller, who disposes it;
+    /// disposing the reader releases the batches that were not read.
+    /// </para>
     /// </remarks>
     /// <param name="cancellationToken">Token to cancel waiting and fetching</param>
     /// <returns>The query's results</returns>
     /// <exception cref="System.InvalidOperationException">Thrown when the query did not succeed</exception>
-    public async Task<IArrowArrayStream> GetResultsAsync(CancellationToken cancellationToken = default)
+    /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime cannot be reached or fails to return the results</exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    public async Task<QueryResultReader> GetResultsAsync(CancellationToken cancellationToken = default)
     {
         var statusResponse = await WaitForTerminalAsync(cancellationToken).ConfigureAwait(false);
 
@@ -141,7 +151,7 @@ public sealed class AsyncQuery
         }
 
         schema ??= new Schema.Builder().Build();
-        return new InMemoryRecordBatchStream(schema, batches);
+        return new QueryResultReader(schema, batches);
     }
 
     /// <summary>

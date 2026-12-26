@@ -30,7 +30,7 @@ using static SpiceTest.FlightSqlTestServer;
 namespace SpiceTest;
 
 /// <summary>
-/// The reader that <see cref="SpiceClient.SqlAsync"/> and <see cref="SpiceClient.SqlWithParamsAsync"/>
+/// The reader that <see cref="SpiceClient.SqlAsync"/> and <see cref="SpiceClient.SqlWithParamsAsync(string, object[])"/>
 /// return: one SDK type for both, read with <c>await foreach</c> or batch by batch.
 /// </summary>
 [TestFixture]
@@ -202,6 +202,43 @@ public class QueryResultReaderTest
             await WaitForAsync(() => !state.ClosedHandles.IsEmpty);
             await Task.Delay(200);
             Assert.That(state.ClosedHandles, Has.Count.EqualTo(1), "the prepared statement is closed once");
+        }
+    }
+
+    // A batch that was read belongs to the caller, whichever method produced the reader. For a
+    // result that was fetched whole, the reader releases what the caller did not take.
+    [Test]
+    public async Task AFetchedResult_LeavesTheBatchesThatWereReadToTheCaller_AndReleasesTheRestOnDispose()
+    {
+        var schema = new Schema.Builder().Build();
+        var batches = new[] { new TrackedBatch(schema), new TrackedBatch(schema), new TrackedBatch(schema) };
+        var reader = new QueryResultReader(schema, batches);
+
+        var first = await reader.ReadNextRecordBatchAsync();
+        reader.Dispose();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.SameAs(batches[0]));
+            Assert.That(batches.Select(batch => batch.Disposed), Is.EqualTo(OnlyTheFirstIsLeft));
+        });
+    }
+
+    private static readonly bool[] OnlyTheFirstIsLeft = { false, true, true };
+
+    private sealed class TrackedBatch : RecordBatch
+    {
+        public TrackedBatch(Schema schema)
+            : base(schema, System.Array.Empty<IArrowArray>(), 0)
+        {
+        }
+
+        public bool Disposed { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            Disposed = true;
+            base.Dispose(disposing);
         }
     }
 }
