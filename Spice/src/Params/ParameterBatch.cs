@@ -21,7 +21,9 @@ SOFTWARE.
 */
 
 using Apache.Arrow;
+using Apache.Arrow.Arrays;
 using Apache.Arrow.Ipc;
+using Apache.Arrow.Scalars;
 using Apache.Arrow.Types;
 using Spice.Common;
 
@@ -145,6 +147,8 @@ internal static class ParameterBatch
             TimestampType ts => CreateTimestampArray(value, ts),
             Decimal128Type dec128 => CreateDecimal128Array(value, dec128),
             Decimal256Type dec256 => CreateDecimal256Array(value, dec256),
+            FixedSizeBinaryType fixedSize => CreateFixedSizeBinaryArray(value, fixedSize),
+            IntervalType interval => CreateIntervalArray(value, interval),
             _ => throw new ArgumentException($"Unsupported Arrow type: {arrowType.GetType().Name}")
         };
     }
@@ -349,5 +353,66 @@ internal static class ParameterBatch
             builder.AppendNull();
         }
         return builder.Build();
+    }
+
+    private static FixedSizeBinaryArray CreateFixedSizeBinaryArray(object? value, FixedSizeBinaryType type)
+    {
+        var bytes = value as byte[];
+        if (bytes != null && bytes.Length != type.ByteWidth)
+        {
+            throw new ArgumentException(
+                $"A {bytes.Length} byte value cannot be bound as FixedSizeBinary({type.ByteWidth}): " +
+                $"pass exactly {type.ByteWidth} bytes.",
+                nameof(value));
+        }
+
+        var isNull = bytes == null;
+        var validity = isNull ? new ArrowBuffer(new byte[] { 0 }) : ArrowBuffer.Empty;
+        var values = new ArrowBuffer(isNull ? new byte[type.ByteWidth] : (byte[])bytes!.Clone());
+        return new FixedSizeBinaryArray(
+            new ArrayData(type, length: 1, nullCount: isNull ? 1 : 0, offset: 0, new[] { validity, values }));
+    }
+
+    private static IArrowArray CreateIntervalArray(object? value, IntervalType type)
+    {
+        switch (type.Unit)
+        {
+            case IntervalUnit.YearMonth:
+            {
+                YearMonthInterval? interval = value switch
+                {
+                    int months => new YearMonthInterval(months),
+                    YearMonthInterval scalar => scalar,
+                    _ => null,
+                };
+                var builder = new YearMonthIntervalArray.Builder();
+                return (interval.HasValue ? builder.Append(interval.Value) : builder.AppendNull()).Build();
+            }
+            case IntervalUnit.DayTime:
+            {
+                // Param.DayTimeInterval packs days into the upper 32 bits and milliseconds into the lower.
+                DayTimeInterval? interval = value switch
+                {
+                    long packed => new DayTimeInterval((int)(packed >> 32), unchecked((int)packed)),
+                    DayTimeInterval scalar => scalar,
+                    _ => null,
+                };
+                var builder = new DayTimeIntervalArray.Builder();
+                return (interval.HasValue ? builder.Append(interval.Value) : builder.AppendNull()).Build();
+            }
+            case IntervalUnit.MonthDayNanosecond:
+            {
+                MonthDayNanosecondInterval? interval = value switch
+                {
+                    ValueTuple<int, int, long> parts => new MonthDayNanosecondInterval(parts.Item1, parts.Item2, parts.Item3),
+                    MonthDayNanosecondInterval scalar => scalar,
+                    _ => null,
+                };
+                var builder = new MonthDayNanosecondIntervalArray.Builder();
+                return (interval.HasValue ? builder.Append(interval.Value) : builder.AppendNull()).Build();
+            }
+            default:
+                throw new ArgumentException($"Unsupported interval unit: {type.Unit}");
+        }
     }
 }

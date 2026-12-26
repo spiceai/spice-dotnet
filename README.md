@@ -99,13 +99,16 @@ var data = await client.SqlWithParamsAsync(
 // Supported Param types:
 // - Integers: Param.Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64
 // - Floating point: Param.Float, Double
-// - Text/Binary: Param.String, Binary
+// - Text/Binary: Param.String, LargeString, Binary, LargeBinary, FixedSizeBinary
 // - Boolean: Param.Boolean
 // - Date/Time: Param.Date32, Date64, Time32, Time64, Timestamp
 // - Duration: Param.DurationSeconds, DurationMilliseconds, DurationMicroseconds, DurationNanoseconds
+// - Interval: Param.MonthInterval, DayTimeInterval, MonthDayNanoInterval
 // - Decimal: Param.Decimal128, Decimal256
 // - Null: Param.Null
 ```
+
+`Param.FixedSizeBinary(bytes, byteWidth)` takes exactly `byteWidth` bytes; any other length throws `ArgumentException` when the query is sent.
 
 `Param.Timestamp(DateTime | DateTimeOffset, unit)` binds the instant as a count of `unit` since the Unix epoch, flooring any finer remainder. A nanosecond timestamp only covers 1677-09-21 to 2262-04-11 UTC, so an instant outside that range throws `ArgumentOutOfRangeException` instead of binding a wrapped value; use `TimeUnit.Microsecond` for it. `Param.Timestamp(long, unit)` binds the number exactly as given.
 
