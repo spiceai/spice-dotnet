@@ -26,8 +26,17 @@ using Spice.Config;
 
 namespace Spice;
 
+/// <summary>
+/// Configures and creates <see cref="SpiceClient"/> instances.
+/// </summary>
+/// <remarks>
+/// A builder can be used more than once. Each <see cref="Build"/> returns a new client made from
+/// the settings the builder has at that moment. Changing the builder afterwards, building again,
+/// or disposing another client does not affect a client that was already built.
+/// </remarks>
 public sealed class SpiceClientBuilder
 {
+    // Holds the settings. It is never initialized and never handed out: Build() copies it.
     private readonly SpiceClient _spiceClient = new();
 
     /// <summary>
@@ -220,9 +229,14 @@ public sealed class SpiceClientBuilder
     }
 
     /// <summary>
-    /// Initiates <see cref="SpiceClient" /> with provided parameters.
+    /// Creates a <see cref="SpiceClient"/> from the settings the builder has now.
     /// </summary>
-    /// <returns>The current instance of <see cref="SpiceClient"/> for method chaining.</returns>
+    /// <remarks>
+    /// Each call returns a new client with its own connections. A client keeps the settings it
+    /// was built with: changing the builder and building again does not change it, and disposing
+    /// one client does not affect another. Dispose each client that is built.
+    /// </remarks>
+    /// <returns>A new <see cref="SpiceClient"/></returns>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when signing in to Spice Cloud fails: with <see cref="Spice.Errors.SpiceStatus.FailedToAuthenticate"/>
     /// when the key is refused, and otherwise with the status of what went wrong, such as
@@ -240,7 +254,8 @@ public sealed class SpiceClientBuilder
     /// </exception>
     public SpiceClient Build()
     {
-        _spiceClient.Init();
-        return _spiceClient;
+        var client = _spiceClient.CopySettings();
+        client.Init();
+        return client;
     }
 }

@@ -125,6 +125,11 @@ public sealed class SpiceClient : IDisposable
     private string? _flightRefusal;
     private string? _httpRefusal;
 
+    /// <summary>
+    /// A client with the settings of this one, for <see cref="Init"/> to run on. The builder
+    /// calls it on the client that holds its settings, which is never initialized.
+    /// </summary>
+    internal SpiceClient CopySettings() => (SpiceClient)MemberwiseClone();
 
     internal void Init()
     {
@@ -179,9 +184,8 @@ public sealed class SpiceClient : IDisposable
                 "Use https://, or remove the TLS settings.");
         }
 
-        // Build() may run again on the builder that made this client, and it configures this
-        // same client. The transports are replaced together, and only once both exist, so that
-        // no later call can use one that was made from settings the caller has since changed.
+        // The transports are set together, and only once both exist: a client that Build()
+        // returns has both, made from the same settings, and one that fails to build has neither.
         SpiceFlightClient? flightClient = null;
         SpiceHttpClient? httpClient = null;
         string? flightRefusal = null;
@@ -219,8 +223,6 @@ public sealed class SpiceClient : IDisposable
             throw;
         }
 
-        // The transports of an earlier Build() are let go, not disposed: a call that another
-        // thread started on one of them before this Build() still runs to its end.
         FlightClient = flightClient;
         HttpClient = httpClient;
         _flightRefusal = flightRefusal;

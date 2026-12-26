@@ -277,8 +277,8 @@ public class TlsAddressConsistencyTest
             .Dispose());
     }
 
-    // Build() configures the one client a builder holds. A second Build(), after TLS is asked
-    // for, must leave nothing from the first that a call could still use.
+    // Each Build() makes a client from the settings the builder has then. A client built after
+    // TLS is asked for refuses the calls to the default addresses.
     [TestCaseSource(nameof(TlsSettings))]
     public void ABuilderBuiltAgainWithTlsAskedFor_KeepsNoTransportFromTheFirstBuild(string setting)
     {

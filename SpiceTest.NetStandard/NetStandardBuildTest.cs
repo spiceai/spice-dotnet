@@ -232,6 +232,22 @@ public class NetStandardBuildTest
     }
 
     [Test]
+    public async Task EachBuild_ReturnsAClientOfItsOwn()
+    {
+        var state = new ServerState { Result = ResultKind.Fixed };
+        await using var app = await StartServerAsync(state);
+        var builder = new SpiceClientBuilder().WithFlightAddress(FlightAddress(app)).WithMaxRetries(0);
+
+        var first = builder.Build();
+        using var second = builder.Build();
+        first.Dispose();
+
+        Assert.That(second, Is.Not.SameAs(first));
+        using var reader = await second.SqlAsync("SELECT 1");
+        Assert.That(state.Calls.Count(call => call.Rpc == DoGetRpc), Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task OverTls_AServerWithAPrivateRootIsNotTrusted()
     {
         // Without a custom root, this build verifies the server against the system trust
