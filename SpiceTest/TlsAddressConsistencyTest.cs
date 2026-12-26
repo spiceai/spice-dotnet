@@ -280,12 +280,15 @@ public class TlsAddressConsistencyTest
 
     // An address with TLS says what the caller expects of the connection as plainly as a TLS
     // setting does. The address that was not set is the local default, without TLS, and with an
-    // API key a call to it would carry the key in plaintext: the call is refused.
-    [TestCase("grpc+tls://127.0.0.1:50051")]
-    [TestCase("https://127.0.0.1:50051")]
-    public void AFlightAddressWithTls_AndNoHttpAddress_RefusesHttpCalls(string flightAddress)
+    // API key a call to it would carry the key in plaintext: the call is refused, with a key
+    // and without one.
+    [TestCase("grpc+tls://127.0.0.1:50051", "plain-key")]
+    [TestCase("https://127.0.0.1:50051", "plain-key")]
+    [TestCase("grpc+tls://127.0.0.1:50051", null)]
+    public void AFlightAddressWithTls_AndNoHttpAddress_RefusesHttpCalls(string flightAddress, string? apiKey)
     {
-        using var client = new SpiceClientBuilder().WithFlightAddress(flightAddress).WithApiKey("plain-key").Build();
+        var builder = new SpiceClientBuilder().WithFlightAddress(flightAddress);
+        using var client = (apiKey == null ? builder : builder.WithApiKey(apiKey)).Build();
 
         foreach (var (name, call) in HttpCalls(client))
         {
@@ -294,11 +297,13 @@ public class TlsAddressConsistencyTest
         }
     }
 
-    [TestCase("https://127.0.0.1:8090")]
-    [TestCase("HTTPS://127.0.0.1:8090")]
-    public void AnHttpAddressWithTls_AndNoFlightAddress_RefusesFlightCalls(string httpAddress)
+    [TestCase("https://127.0.0.1:8090", "plain-key")]
+    [TestCase("HTTPS://127.0.0.1:8090", "plain-key")]
+    [TestCase("https://127.0.0.1:8090", null)]
+    public void AnHttpAddressWithTls_AndNoFlightAddress_RefusesFlightCalls(string httpAddress, string? apiKey)
     {
-        using var client = new SpiceClientBuilder().WithHttpAddress(httpAddress).WithApiKey("plain-key").WithMaxRetries(0).Build();
+        var builder = new SpiceClientBuilder().WithHttpAddress(httpAddress).WithMaxRetries(0);
+        using var client = (apiKey == null ? builder : builder.WithApiKey(apiKey)).Build();
 
         foreach (var (name, call) in FlightCalls(client))
         {
