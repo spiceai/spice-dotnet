@@ -363,7 +363,8 @@ public sealed class SpiceClient : IDisposable
     /// parameter has a type that cannot be bound, or when a parameter is a <see cref="CancellationToken"/>
     /// </exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
@@ -406,7 +407,8 @@ public sealed class SpiceClient : IDisposable
     /// type that cannot be bound, or when a parameter is a <see cref="CancellationToken"/>
     /// </exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
@@ -547,7 +549,8 @@ public sealed class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token used to cancel the probe</param>
     /// <returns>A task that resolves to true when the runtime reports healthy, false otherwise</returns>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<bool> IsSpiceHealthyAsync(CancellationToken cancellationToken = default)
@@ -574,7 +577,8 @@ public sealed class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token used to cancel the probe</param>
     /// <returns>A task that resolves to true when the runtime reports ready, false otherwise</returns>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<bool> IsSpiceReadyAsync(CancellationToken cancellationToken = default)
@@ -601,7 +605,8 @@ public sealed class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>One entry per component, in the order the runtime reports them</returns>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
@@ -677,7 +682,8 @@ public sealed class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>The running queries, empty when none are running</returns>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
@@ -713,7 +719,8 @@ public sealed class SpiceClient : IDisposable
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when queryId is null, empty, or not a valid UUID</exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
@@ -754,7 +761,8 @@ public sealed class SpiceClient : IDisposable
     /// <returns>A handle for polling status and retrieving results</returns>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
@@ -789,7 +797,8 @@ public sealed class SpiceClient : IDisposable
     /// when a parameter is a <see cref="CancellationToken"/>
     /// </exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
     public Task<AsyncQuery> QueryWithParamsAsync(string sql, params object?[] parameters) =>
@@ -820,7 +829,8 @@ public sealed class SpiceClient : IDisposable
     /// a <see cref="CancellationToken"/>
     /// </exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
