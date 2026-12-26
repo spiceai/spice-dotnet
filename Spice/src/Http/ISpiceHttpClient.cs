@@ -39,7 +39,11 @@ internal interface ISpiceHttpClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     Task RefreshDatasetAsync(string datasetName, CancellationToken cancellationToken = default);
 
@@ -52,7 +56,11 @@ internal interface ISpiceHttpClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     Task RefreshDatasetAsync(string datasetName, RefreshOptions? options, CancellationToken cancellationToken = default);
 
@@ -80,7 +88,12 @@ internal interface ISpiceHttpClient : IDisposable
     /// <returns>The matches, ordered by descending score</returns>
     /// <exception cref="System.ArgumentNullException">Thrown when request is null</exception>
     /// <exception cref="System.ArgumentException">Thrown when the search text is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     Task<SearchResponse> SearchAsync(SearchRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -88,7 +101,12 @@ internal interface ISpiceHttpClient : IDisposable
     /// </summary>
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>The running queries, empty when none are running</returns>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     Task<IReadOnlyList<ActiveQuery>> ListActiveQueriesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -98,7 +116,12 @@ internal interface ISpiceHttpClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when queryId is null, empty, or not a valid UUID</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     Task CancelActiveQueryAsync(string queryId, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -110,7 +133,12 @@ internal interface ISpiceHttpClient : IDisposable
     /// <returns>The generated SQL alongside the rows it returned</returns>
     /// <exception cref="System.ArgumentNullException">Thrown when request is null</exception>
     /// <exception cref="System.ArgumentException">Thrown when the query text is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     Task<NsqlResponse> NsqlAsync(NsqlRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -122,6 +150,11 @@ internal interface ISpiceHttpClient : IDisposable
     /// <returns>The generated SQL</returns>
     /// <exception cref="System.ArgumentNullException">Thrown when request is null</exception>
     /// <exception cref="System.ArgumentException">Thrown when the query text is null or empty</exception>
-    /// <exception cref="System.Net.Http.HttpRequestException">Thrown when the HTTP request fails</exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
+    /// answers with an error or with something the SDK cannot read.
+    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     Task<string> NsqlGenerateSqlAsync(NsqlRequest request, CancellationToken cancellationToken = default);
 }

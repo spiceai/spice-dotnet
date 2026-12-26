@@ -21,6 +21,7 @@ SOFTWARE.
 */
 
 using Apache.Arrow;
+using Apache.Arrow.Types;
 
 namespace Spice.Common;
 
@@ -212,6 +213,36 @@ internal static class ArrowArrayBuilder
         else
             builder.AppendNull();
         return builder.Build();
+    }
+
+    /// <summary>
+    /// Creates a single-value LargeString array (UTF-8 with 64-bit offsets).
+    /// </summary>
+    public static IArrowArray BuildLargeString(string? value)
+    {
+        return new LargeStringArray(
+            BuildLargeBinaryData(LargeStringType.Default, value == null ? null : System.Text.Encoding.UTF8.GetBytes(value)));
+    }
+
+    /// <summary>
+    /// Creates a single-value LargeBinary array (64-bit offsets).
+    /// </summary>
+    public static IArrowArray BuildLargeBinary(byte[]? value)
+    {
+        return new LargeBinaryArray(BuildLargeBinaryData(LargeBinaryType.Default, value));
+    }
+
+    /// <summary>
+    /// One slot in Arrow's variable-size binary layout with 64-bit offsets: a validity bitmap,
+    /// length + 1 offsets (0 and the byte count), then the bytes. Apache.Arrow has no builder
+    /// for the Large types, and a 32-bit-offset array under a Large type is not a valid array.
+    /// </summary>
+    private static ArrayData BuildLargeBinaryData(IArrowType type, byte[]? bytes)
+    {
+        var validity = new ArrowBuffer.BitmapBuilder(1).Append(bytes != null).Build();
+        var offsets = new ArrowBuffer.Builder<long>(2).Append(0L).Append(bytes?.LongLength ?? 0L).Build();
+        var data = bytes == null ? ArrowBuffer.Empty : new ArrowBuffer.Builder<byte>(bytes.Length).Append(bytes).Build();
+        return new ArrayData(type, 1, bytes == null ? 1 : 0, 0, new[] { validity, offsets, data });
     }
 
     /// <summary>

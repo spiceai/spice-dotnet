@@ -22,15 +22,15 @@ SOFTWARE.
 
 
 using Apache.Arrow;
-using Apache.Arrow.Ipc;
-using Grpc.Core;
 using Spice;
+using Spice.Errors;
+using Spice.Query;
 
 namespace SpiceTest;
 
 /// <summary>
 /// Runs <c>SqlAsync</c> and <c>SqlWithParamsAsync</c> against a Spice runtime on localhost, to
-/// check the result stream against what a real runtime sends. The queries use no dataset, so
+/// check the result reader against what a real runtime sends. The queries use no dataset, so
 /// an empty Spicepod is enough.
 /// </summary>
 /// <remarks>
@@ -166,10 +166,10 @@ public class LocalRuntimeSqlTest
     [Test]
     public void AQueryThatCannotBePlanned_ThrowsFromSqlAsync()
     {
-        var ex = Assert.CatchAsync<RpcException>(
+        var ex = Assert.CatchAsync<SpiceException>(
             async () => await _client.SqlAsync("SELECT * FROM a_table_that_does_not_exist").WaitAsync(Timeout));
 
-        Assert.That(ex!.StatusCode, Is.EqualTo(StatusCode.InvalidArgument));
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.InvalidArgument));
     }
 
     /// <summary>
@@ -182,15 +182,13 @@ public class LocalRuntimeSqlTest
         using var results = await _client.SqlAsync("SELECT CAST(column1 AS INT) AS n FROM (VALUES ('x')) AS t").WaitAsync(Timeout);
 
         Assert.That(results.Schema.GetFieldByIndex(0).Name, Is.EqualTo("n"));
-        Assert.That(async () => await CountRowsAsync(results), Throws.InstanceOf<RpcException>());
+        Assert.That(async () => await CountRowsAsync(results), Throws.InstanceOf<SpiceException>());
     }
 
     // ==================== SqlWithParamsAsync ====================
-    //
-    // These run through the native ADBC driver, and are skipped on a platform it does not ship for.
 
     [Test]
-    public Task SqlWithParamsAsync_BindsValuesListedOneByOne() => WithDriverAsync(async () =>
+    public async Task SqlWithParamsAsync_BindsValuesListedOneByOne()
     {
         using var results = await _client.SqlWithParamsAsync("SELECT $1 AS n, $2 AS s", 42, "a");
 
@@ -202,10 +200,10 @@ public class LocalRuntimeSqlTest
             Assert.That(((Int32Array)batch!.Column(0)).GetValue(0), Is.EqualTo(42));
             Assert.That(((StringArray)batch.Column(1)).GetString(0), Is.EqualTo("a"));
         });
-    });
+    }
 
     [Test]
-    public Task SqlWithParamsAsync_BindsACollection_WithAToken() => WithDriverAsync(async () =>
+    public async Task SqlWithParamsAsync_BindsACollection_WithAToken()
     {
         using var cts = new CancellationTokenSource(Timeout);
         using var results = await _client.SqlWithParamsAsync(
@@ -223,18 +221,18 @@ public class LocalRuntimeSqlTest
         }
 
         Assert.That(rows, Is.EqualTo(200_000));
-    });
+    }
 
     [Test]
-    public Task SqlWithParamsAsync_WithNoParameters_ReturnsAStream() => WithDriverAsync(async () =>
+    public async Task SqlWithParamsAsync_WithNoParameters_ReturnsAStream()
     {
         using var results = await _client.SqlWithParamsAsync("SELECT 1 AS n");
 
         Assert.That(await CountRowsAsync(results), Is.EqualTo(1));
-    });
+    }
 
     [Test]
-    public Task SqlWithParamsAsync_ReadWithACancelledToken_Throws_AndTheClientStaysUsable() => WithDriverAsync(async () =>
+    public async Task SqlWithParamsAsync_ReadWithACancelledToken_Throws_AndTheClientStaysUsable()
     {
         using (var results = await _client.SqlWithParamsAsync("SELECT $1 AS n", 1))
         {
@@ -246,25 +244,9 @@ public class LocalRuntimeSqlTest
 
         using var next = await _client.SqlWithParamsAsync("SELECT $1 AS n", 5);
         Assert.That(await CountRowsAsync(next), Is.EqualTo(1));
-    });
-
-    /// <summary>
-    /// Runs <paramref name="test"/>, and skips it when the native ADBC driver is not available
-    /// for this platform.
-    /// </summary>
-    private static async Task WithDriverAsync(Func<Task> test)
-    {
-        try
-        {
-            await test();
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DllNotFoundException)
-        {
-            Assert.Ignore($"Skipping test: the ADBC FlightSQL native driver is not available: {ex.Message}");
-        }
     }
 
-    private static async Task<long> CountRowsAsync(IArrowArrayStream results)
+    private static async Task<long> CountRowsAsync(QueryResultReader results)
     {
         long rows = 0;
         while (await results.ReadNextRecordBatchAsync() is { } batch)

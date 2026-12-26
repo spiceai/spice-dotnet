@@ -37,12 +37,12 @@ public class TypeInferenceTest
     private static IArrowType InferArrowType(object? value)
     {
         // Use reflection to access the internal static method
-        var adbcClientType = typeof(Spice.SpiceClient).Assembly
-            .GetType("Spice.Adbc.SpiceAdbcClient");
+        var parameterBatchType = typeof(Spice.SpiceClient).Assembly
+            .GetType("Spice.Params.ParameterBatch");
         
-        Assert.That(adbcClientType, Is.Not.Null, "SpiceAdbcClient type should exist");
+        Assert.That(parameterBatchType, Is.Not.Null, "ParameterBatch type should exist");
         
-        var method = adbcClientType!.GetMethod("InferArrowType", 
+        var method = parameterBatchType!.GetMethod("InferArrowType", 
             BindingFlags.NonPublic | BindingFlags.Static);
         
         Assert.That(method, Is.Not.Null, "InferArrowType method should exist");

@@ -20,249 +20,24 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
-using System.Runtime.InteropServices;
 using Apache.Arrow;
-using Apache.Arrow.Adbc;
+using Apache.Arrow.Arrays;
 using Apache.Arrow.Ipc;
+using Apache.Arrow.Scalars;
 using Apache.Arrow.Types;
-using Polly.Retry;
 using Spice.Common;
-using Spice.Params;
 
-namespace Spice.Adbc;
+namespace Spice.Params;
 
 /// <summary>
-/// ADBC client wrapper for executing parameterized queries against Spice.ai.
-/// Uses the ADBC FlightSQL driver for prepare/bind/execute pattern.
+/// Builds the Arrow record batch that carries the parameter values of a parameterized query.
 /// </summary>
-internal sealed class SpiceAdbcClient : IDisposable
+internal static class ParameterBatch
 {
-    private AdbcDatabase? _database;
-    private AdbcConnection? _connection;
-    private readonly object _initLock = new();
-    private readonly AsyncRetryPolicy _retryPolicy;
-
-    private readonly string _flightAddress;
-    private readonly string? _appId;
-    private readonly string? _apiKey;
-    private readonly string? _userAgent;
-    private readonly bool _useTls;
-    private readonly bool _bearerAuth;
-    private readonly string? _tlsClientCertFile;
-    private readonly string? _tlsClientKeyFile;
-    private readonly string? _tlsRootCertFile;
-
-    /// <summary>
-    /// Creates a new ADBC client with the specified configuration.
-    /// The connection is lazily initialized on first use.
-    /// </summary>
-    public SpiceAdbcClient(string flightAddress, int maxRetries, string? appId, string? apiKey, string? userAgent, bool useTls, string? tlsClientCertFile = null, string? tlsClientKeyFile = null, string? tlsRootCertFile = null, bool bearerAuth = false)
-    {
-        _flightAddress = flightAddress;
-        _bearerAuth = bearerAuth;
-        _tlsClientCertFile = tlsClientCertFile;
-        _tlsClientKeyFile = tlsClientKeyFile;
-        _tlsRootCertFile = tlsRootCertFile;
-        _appId = appId;
-        _apiKey = apiKey;
-        _userAgent = userAgent;
-        _useTls = useTls;
-
-        // Create retry policy that excludes permanent failures like "Statement does not support Prepare"
-        _retryPolicy = RetryPolicyFactory.CreateGeneralRetryPolicy<AdbcException>(
-            maxRetries,
-            additionalPredicate: ShouldRetryAdbcException,
-            onRetry: (ex, ts, attempt) => RetryPolicyFactory.LogRetry("ADBC", ex, ts, attempt));
-    }
-
-    /// <summary>
-    /// Determines if an ADBC exception should be retried.
-    /// Returns false for permanent failures that should not be retried.
-    /// </summary>
-    private static bool ShouldRetryAdbcException(AdbcException ex)
-    {
-        // Don't retry if the driver doesn't support a feature
-#if NETSTANDARD2_0
-        if (ex.Message.IndexOf("does not support", StringComparison.OrdinalIgnoreCase) >= 0)
-#else
-        if (ex.Message.Contains("does not support", StringComparison.OrdinalIgnoreCase))
-#endif
-        {
-            return false;
-        }
-
-        // Don't retry if it's a NotImplemented error
-#if NETSTANDARD2_0
-        if (ex.Message.IndexOf("NotImplemented", StringComparison.OrdinalIgnoreCase) >= 0)
-#else
-        if (ex.Message.Contains("NotImplemented", StringComparison.OrdinalIgnoreCase))
-#endif
-        {
-            return false;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// Builds the ADBC FlightSQL driver options: endpoint URI, credentials, TLS material and user agent.
-    /// </summary>
-    internal Dictionary<string, string> BuildDatabaseParameters()
-    {
-        // Format the URI for ADBC FlightSQL driver
-        // The driver expects grpc:// or grpc+tls:// schemes
-        var uri = _flightAddress;
-
-        // Convert http/https schemes to grpc/grpc+tls
-        if (uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-        {
-#if NETSTANDARD2_0
-            uri = "grpc+tls://" + uri.Substring(8);
-#else
-            uri = string.Concat("grpc+tls://", uri.AsSpan(8));
-#endif
-        }
-        else if (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-        {
-#if NETSTANDARD2_0
-            uri = "grpc://" + uri.Substring(7);
-#else
-            uri = string.Concat("grpc://", uri.AsSpan(7));
-#endif
-        }
-        else if (!uri.StartsWith("grpc://", StringComparison.OrdinalIgnoreCase) &&
-                 !uri.StartsWith("grpc+tls://", StringComparison.OrdinalIgnoreCase) &&
-                 !uri.StartsWith("grpc+tcp://", StringComparison.OrdinalIgnoreCase))
-        {
-            // No scheme provided - add grpc or grpc+tls based on TLS setting
-            uri = _useTls ? string.Concat("grpc+tls://", uri) : string.Concat("grpc://", uri);
-        }
-
-        // Build database parameters for the ADBC FlightSQL driver
-        var databaseParams = new Dictionary<string, string>
-        {
-            { "uri", uri }
-        };
-
-        // Add authentication if available
-        if (_bearerAuth && !string.IsNullOrEmpty(_apiKey))
-        {
-            // Spice OSS runtimes secured with an API key accept only a Bearer token.
-            databaseParams["adbc.flight.sql.authorization_header"] = "Bearer " + _apiKey;
-        }
-        else if (!string.IsNullOrEmpty(_appId) && !string.IsNullOrEmpty(_apiKey))
-        {
-            databaseParams["username"] = _appId!;
-            databaseParams["password"] = _apiKey!;
-        }
-
-        // Add user agent header
-        databaseParams["adbc.flight.sql.rpc.call_header.user-agent"] = UserAgentHelper.BuildUserAgent(_userAgent);
-
-        // Carry the same TLS material the Flight and HTTP clients use, so a parameterized
-        // query trusts a private CA and presents the mTLS client certificate like the rest.
-        if (_tlsRootCertFile != null)
-        {
-            databaseParams["adbc.flight.sql.client_option.tls_root_certs"] = File.ReadAllText(_tlsRootCertFile);
-        }
-        if (_tlsClientCertFile != null && _tlsClientKeyFile != null)
-        {
-            databaseParams["adbc.flight.sql.client_option.mtls_cert_chain"] = File.ReadAllText(_tlsClientCertFile);
-            databaseParams["adbc.flight.sql.client_option.mtls_private_key"] = File.ReadAllText(_tlsClientKeyFile);
-        }
-
-        return databaseParams;
-    }
-
-    /// <summary>
-    /// Initializes the ADBC connection if not already initialized.
-    /// This is thread-safe and called lazily on first parameterized query.
-    /// </summary>
-    private void InitializeIfNeeded()
-    {
-        if (_database != null && _connection != null)
-        {
-            return;
-        }
-
-        lock (_initLock)
-        {
-            if (_database != null && _connection != null)
-            {
-                return;
-            }
-
-            var databaseParams = BuildDatabaseParameters();
-
-            // Load the ADBC FlightSQL driver from the application base directory
-            var driverPath = ResolveNativeDriverPath();
-            var driver = AdbcDriverLoader.LoadDriver(driverPath, "AdbcDriverFlightsqlInit");
-            _database = driver.Open(databaseParams);
-            _connection = _database.Connect(new Dictionary<string, string>());
-        }
-    }
-
-    /// <summary>
-    /// Executes a parameterized SQL query using the ADBC prepare/bind/execute pattern.
-    /// </summary>
-    /// <param name="sql">SQL query with positional placeholders ($1, $2, etc.)</param>
-    /// <param name="parameters">The parameter values (can be plain values or Param instances)</param>
-    /// <param name="cancellationToken">
-    /// Checked before each step the driver runs (prepare, then execute) and while waiting to
-    /// retry. The driver's calls block and cannot be interrupted here once they have started,
-    /// so a step that has started runs to its end.
-    /// </param>
-    /// <returns>An ArrowArrayStream with the query results</returns>
-    public Task<IArrowArrayStream> SqlWithParamsAsync(string sql, object?[] parameters, CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrEmpty(sql))
-        {
-            throw new ArgumentException("No SQL provided", nameof(sql));
-        }
-
-        return _retryPolicy.ExecuteAsync(attemptToken =>
-        {
-            attemptToken.ThrowIfCancellationRequested();
-            InitializeIfNeeded();
-
-            var statement = _connection!.CreateStatement();
-            try
-            {
-                statement.SqlQuery = sql;
-
-                // Prepare the statement
-                statement.Prepare();
-
-                // Bind parameters if provided
-                if (parameters.Length > 0)
-                {
-                    var parameterBatch = CreateParameterBatch(parameters);
-                    statement.Bind(parameterBatch, parameterBatch.Schema);
-                }
-
-                // Execute the query
-                attemptToken.ThrowIfCancellationRequested();
-                var result = statement.ExecuteQuery();
-                var stream = result.Stream
-                    ?? throw new InvalidOperationException("The ADBC driver returned no result stream for the query.");
-
-                // Wrap the stream to keep the statement alive for the stream's lifetime
-                var wrappedStream = new StatementBoundArrowArrayStream(stream, statement);
-                return Task.FromResult<IArrowArrayStream>(wrappedStream);
-            }
-            catch
-            {
-                // If anything fails before we wrap the stream, dispose the statement
-                statement.Dispose();
-                throw;
-            }
-        }, cancellationToken);
-    }
-
     /// <summary>
     /// Creates a RecordBatch containing the parameter values.
     /// </summary>
-    private static RecordBatch CreateParameterBatch(object?[] parameters)
+    internal static RecordBatch CreateParameterBatch(object?[] parameters)
     {
         var numParams = parameters.Length;
         var fields = new Field[numParams];
@@ -289,6 +64,16 @@ internal sealed class SpiceAdbcClient : IDisposable
             var fieldName = $"${i + 1}";
             fields[i] = new Field(fieldName, arrowType, nullable: true);
             arrays[i] = CreateArrowArray(value, arrowType);
+
+            // The builders bind a value they cannot convert as NULL. That is right for a null
+            // value only: for any other, the query would run with a value the caller never passed.
+            if (value != null && arrays[i].NullCount > 0)
+            {
+                throw new ArgumentException(
+                    $"Parameter {fieldName} is a {value.GetType().Name}, which cannot be bound as {arrowType.Name}. " +
+                    "Pass a value of the .NET type that Arrow type takes, as the Param factory methods do.",
+                    nameof(parameters));
+            }
         }
 
         var schema = new Schema(fields, null);
@@ -314,7 +99,7 @@ internal sealed class SpiceAdbcClient : IDisposable
             ulong => new UInt64Type(),
             float => new FloatType(),
             double => new DoubleType(),
-            decimal => new Decimal128Type(38, 10),
+            decimal dec => InferDecimalType(dec),
             string => new StringType(),
             byte[] => new BinaryType(),
             DateTime => new TimestampType(TimeUnit.Microsecond, TimeZoneInfo.Utc.Id),
@@ -327,6 +112,25 @@ internal sealed class SpiceAdbcClient : IDisposable
 #endif
             _ => throw new ArgumentException($"Unsupported parameter type: {value.GetType().FullName}")
         };
+    }
+
+    /// <summary>
+    /// The Decimal128 type a bare <see cref="decimal"/> binds as: precision 38 and scale 10,
+    /// with the scale raised to the value's own when it has more than 10 fractional digits and
+    /// lowered when its integer part has more than 28 digits. A <see cref="decimal"/> holds at
+    /// most 29 significant digits, so it always fits.
+    /// </summary>
+    private static Decimal128Type InferDecimalType(decimal value)
+    {
+        const int precision = 38;
+        const int defaultScale = 10;
+        int valueScale = (decimal.GetBits(value)[3] >> 16) & 0xFF;
+        int integerDigits = 0;
+        for (var rest = Math.Abs(decimal.Truncate(value)); rest >= 1m; rest = decimal.Truncate(rest / 10m))
+        {
+            integerDigits++;
+        }
+        return new Decimal128Type(precision, Math.Max(valueScale, Math.Min(defaultScale, precision - integerDigits)));
     }
 
     /// <summary>
@@ -352,9 +156,9 @@ internal sealed class SpiceAdbcClient : IDisposable
             HalfFloatType => CreateHalfFloatArray(value is Half h ? h : null),
 #endif
             StringType => CreateStringArray(value as string),
-            LargeStringType => CreateStringArray(value as string), // Use StringArray for both
+            LargeStringType => ArrowArrayBuilder.BuildLargeString(value as string),
             BinaryType => CreateBinaryArray(value as byte[]),
-            LargeBinaryType => CreateBinaryArray(value as byte[]), // Use BinaryArray for both
+            LargeBinaryType => ArrowArrayBuilder.BuildLargeBinary(value as byte[]),
             Date32Type => CreateDate32Array(value),
             Date64Type => CreateDate64Array(value),
             Time32Type t32 => CreateTime32Array(value, t32.Unit),
@@ -362,6 +166,8 @@ internal sealed class SpiceAdbcClient : IDisposable
             TimestampType ts => CreateTimestampArray(value, ts),
             Decimal128Type dec128 => CreateDecimal128Array(value, dec128),
             Decimal256Type dec256 => CreateDecimal256Array(value, dec256),
+            FixedSizeBinaryType fixedSize => CreateFixedSizeBinaryArray(value, fixedSize),
+            IntervalType interval => CreateIntervalArray(value, interval),
             _ => throw new ArgumentException($"Unsupported Arrow type: {arrowType.GetType().Name}")
         };
     }
@@ -568,80 +374,64 @@ internal sealed class SpiceAdbcClient : IDisposable
         return builder.Build();
     }
 
-    // ============ Disposal ============
-
-    /// <summary>
-    /// Resolves the path to the native ADBC FlightSQL driver based on the current platform.
-    /// Uses standard .NET conventions: AppContext.BaseDirectory and runtimes/{rid}/native/ layout.
-    /// </summary>
-    private static string ResolveNativeDriverPath()
+    private static FixedSizeBinaryArray CreateFixedSizeBinaryArray(object? value, FixedSizeBinaryType type)
     {
-        var rid = GetRuntimeIdentifier();
-        var driverFileName = GetDriverFileName();
-        var driverPath = Path.Combine(AppContext.BaseDirectory, "runtimes", rid, "native", driverFileName);
-
-        if (!File.Exists(driverPath))
+        var bytes = value as byte[];
+        if (bytes != null && bytes.Length != type.ByteWidth)
         {
-            throw new FileNotFoundException(
-                $"Could not find native ADBC FlightSQL driver at {driverPath}. " +
-                $"Ensure the SpiceAI NuGet package is properly installed.",
-                driverPath);
+            throw new ArgumentException(
+                $"A {bytes.Length} byte value cannot be bound as FixedSizeBinary({type.ByteWidth}): " +
+                $"pass exactly {type.ByteWidth} bytes.",
+                nameof(value));
         }
 
-        return driverPath;
+        var isNull = bytes == null;
+        var validity = isNull ? new ArrowBuffer(new byte[] { 0 }) : ArrowBuffer.Empty;
+        var values = new ArrowBuffer(isNull ? new byte[type.ByteWidth] : (byte[])bytes!.Clone());
+        return new FixedSizeBinaryArray(
+            new ArrayData(type, length: 1, nullCount: isNull ? 1 : 0, offset: 0, new[] { validity, values }));
     }
 
-    /// <summary>
-    /// Gets the runtime identifier for the current platform.
-    /// </summary>
-    private static string GetRuntimeIdentifier()
+    private static IArrowArray CreateIntervalArray(object? value, IntervalType type)
     {
-        var arch = RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
-
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            return $"win-{arch}";
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-            return $"linux-{arch}";
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            return $"osx-{arch}";
-
-        throw new PlatformNotSupportedException(
-            $"Unsupported platform: {RuntimeInformation.OSDescription}");
-    }
-
-    /// <summary>
-    /// Gets the platform-specific driver filename.
-    /// </summary>
-    private static string GetDriverFileName()
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            return "libadbc_driver_flightsql.dll";
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-            return "libadbc_driver_flightsql.so";
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            return "libadbc_driver_flightsql.dylib";
-
-        throw new PlatformNotSupportedException(
-            $"Unsupported platform: {RuntimeInformation.OSDescription}");
-    }
-
-    private bool _disposed;
-
-    public void Dispose()
-    {
-        Dispose(true);
-        GC.SuppressFinalize(this);
-    }
-
-    private void Dispose(bool disposing)
-    {
-        if (_disposed) return;
-
-        if (disposing)
+        switch (type.Unit)
         {
-            DisposalHelper.SafeDisposeAll(_connection, _database);
+            case IntervalUnit.YearMonth:
+            {
+                YearMonthInterval? interval = value switch
+                {
+                    int months => new YearMonthInterval(months),
+                    YearMonthInterval scalar => scalar,
+                    _ => null,
+                };
+                var builder = new YearMonthIntervalArray.Builder();
+                return (interval.HasValue ? builder.Append(interval.Value) : builder.AppendNull()).Build();
+            }
+            case IntervalUnit.DayTime:
+            {
+                // Param.DayTimeInterval packs days into the upper 32 bits and milliseconds into the lower.
+                DayTimeInterval? interval = value switch
+                {
+                    long packed => new DayTimeInterval((int)(packed >> 32), unchecked((int)packed)),
+                    DayTimeInterval scalar => scalar,
+                    _ => null,
+                };
+                var builder = new DayTimeIntervalArray.Builder();
+                return (interval.HasValue ? builder.Append(interval.Value) : builder.AppendNull()).Build();
+            }
+            case IntervalUnit.MonthDayNanosecond:
+            {
+                MonthDayNanosecondInterval? interval = value switch
+                {
+                    ValueTuple<int, int, long> parts => new MonthDayNanosecondInterval(parts.Item1, parts.Item2, parts.Item3),
+                    MonthDayNanosecondInterval scalar => scalar,
+                    _ => null,
+                };
+                var builder = new MonthDayNanosecondIntervalArray.Builder();
+                return (interval.HasValue ? builder.Append(interval.Value) : builder.AppendNull()).Build();
+            }
+            default:
+                throw new ArgumentException($"Unsupported interval unit: {type.Unit}");
         }
-
-        _disposed = true;
     }
 }

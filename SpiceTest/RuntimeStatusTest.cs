@@ -26,6 +26,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Spice;
+using Spice.Errors;
 using Spice.Status;
 
 namespace SpiceTest;
@@ -128,8 +129,9 @@ public class RuntimeStatusTest
         using var runtime = new StubRuntime((_, _) => (HttpStatusCode.OK, body));
         using var client = new SpiceClientBuilder().WithHttpAddress(runtime.Address).Build();
 
-        var ex = Assert.ThrowsAsync<JsonException>(async () => await client.GetRuntimeStatusAsync());
-        Assert.That(ex!.Message, Does.Contain(expectedProblem));
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.GetRuntimeStatusAsync());
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.Internal));
+        Assert.That(ex.Message, Does.Contain(expectedProblem));
     }
 
     [Test]
@@ -138,8 +140,9 @@ public class RuntimeStatusTest
         using var runtime = new StubRuntime((_, _) => (HttpStatusCode.Forbidden, "forbidden"));
         using var client = new SpiceClientBuilder().WithHttpAddress(runtime.Address).Build();
 
-        var ex = Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetRuntimeStatusAsync());
-        Assert.That(ex!.Message, Does.Contain("read access"));
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.GetRuntimeStatusAsync());
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.PermissionDenied));
+        Assert.That(ex.Message, Does.Contain("read access"));
     }
 
     [Test]
@@ -148,8 +151,9 @@ public class RuntimeStatusTest
         using var runtime = new StubRuntime((_, _) => (HttpStatusCode.InternalServerError, """{"error":"Error converting to CSV"}"""));
         using var client = new SpiceClientBuilder().WithHttpAddress(runtime.Address).Build();
 
-        var ex = Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetRuntimeStatusAsync());
-        Assert.That(ex!.Message, Does.Contain("500"));
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.GetRuntimeStatusAsync());
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.Internal));
+        Assert.That(ex.Message, Does.Contain("500"));
         Assert.That(ex.Message, Does.Contain("Error converting to CSV"));
     }
 
@@ -159,7 +163,9 @@ public class RuntimeStatusTest
         var address = $"http://localhost:{StubRuntime.ReserveFreePort()}";
         using var client = new SpiceClientBuilder().WithHttpAddress(address).Build();
 
-        Assert.ThrowsAsync<HttpRequestException>(async () => await client.GetRuntimeStatusAsync());
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.GetRuntimeStatusAsync());
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.Unavailable));
+        Assert.That(ex.InnerException, Is.InstanceOf<HttpRequestException>());
     }
 
 

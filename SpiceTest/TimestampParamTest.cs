@@ -24,19 +24,18 @@ using System.Reflection;
 using Apache.Arrow;
 using Apache.Arrow.Types;
 using NUnit.Framework;
-using Spice.Adbc;
 using Spice.Params;
 
 namespace SpiceTest;
 
 /// <summary>
 /// Timestamp parameters must bind the exact value asked for, or fail loudly.
-/// These build the one-element Arrow array that the ADBC client sends.
+/// These build the one-element Arrow array that a parameterized query binds.
 /// </summary>
 [TestFixture]
 public class TimestampParamTest
 {
-    private static readonly MethodInfo CreateArrowArray = typeof(SpiceAdbcClient)
+    private static readonly MethodInfo CreateArrowArray = typeof(ParameterBatch)
         .GetMethod("CreateArrowArray", BindingFlags.NonPublic | BindingFlags.Static)!;
 
     private static long Bound(Param p)
@@ -79,7 +78,7 @@ public class TimestampParamTest
     [Test]
     public void RawDateTimeWithExplicitType_BeyondNanosecondRange_Throws()
     {
-        // new Param(DateTime, TimestampType) hands the DateTime itself to the ADBC array builder,
+        // new Param(DateTime, TimestampType) hands the DateTime itself to the parameter array builder,
         // which converts it there rather than in Param.Timestamp.
         var nanos = new TimestampType(TimeUnit.Nanosecond, "UTC");
         var farFuture = new DateTime(9999, 12, 31, 0, 0, 0, DateTimeKind.Utc);

@@ -24,9 +24,9 @@ using System.IO;
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
 using Apache.Arrow.Types;
-using Apache.Arrow.Adbc;
 using Spice;
 using Spice.Params;
+using Spice.Query;
 
 namespace SpiceTest;
 
@@ -34,8 +34,7 @@ namespace SpiceTest;
 /// Comprehensive integration tests for parameterized queries (prepare/bind/execute)
 /// against the TPC-H dataset on Spice Cloud.
 ///
-/// These tests use the Go-based FlightSQL ADBC driver (Apache.Arrow.Adbc.Drivers.Interop.FlightSql)
-/// which properly implements the Prepare() method required for parameterized queries.
+/// The queries run as Flight SQL prepared statements over the SDK's own Flight channel.
 ///
 /// To run these tests, set the SCP_SPICEAI_TPCH_API_KEY environment variable with a valid
 /// Spice.ai API key that has access to the spiceai/tpch dataset.
@@ -46,7 +45,6 @@ public class ParameterizedQueryIntegrationTest
     private SpiceClient _spiceClient = null!;
     private string? ApiKey { get; set; }
     private bool UseLocalhost { get; set; }
-    private const string PrepareNotSupportedMessage = "Statement does not support Prepare";
 
     [OneTimeSetUp]
     public void OneTimeSetup()
@@ -92,45 +90,11 @@ public class ParameterizedQueryIntegrationTest
     }
 
     /// <summary>
-    /// Helper method to run parameterized query tests that handles the case
-    /// where the ADBC driver doesn't support Prepare() or isn't available.
+    /// Runs a parameterized query. Every failure fails the test.
     /// </summary>
-    private async Task<IArrowArrayStream?> QueryWithParamsOrSkip(string sql, params object?[] parameters)
+    private Task<QueryResultReader> QueryWithParams(string sql, params object?[] parameters)
     {
-        try
-        {
-            return await _spiceClient.SqlWithParamsAsync(sql, parameters);
-        }
-        catch (AdbcException ex) when (ex.Message.Contains(PrepareNotSupportedMessage))
-        {
-            Assert.Ignore("ADBC FlightSQL driver does not support Prepare(). " +
-                "This test requires the Go-based interop driver or a future version of the pure C# driver.");
-            return null;
-        }
-        catch (FileNotFoundException ex)
-        {
-            Assert.Ignore($"ADBC FlightSQL native driver not found: {ex.Message}");
-            return null;
-        }
-        catch (DllNotFoundException ex)
-        {
-            Assert.Ignore($"ADBC FlightSQL native driver library not found: {ex.Message}");
-            return null;
-        }
-        catch (AdbcException ex)
-        {
-            // Catch any other ADBC exceptions and skip the test
-            Assert.Ignore($"ADBC error - parameterized queries may not be supported: {ex.Message}");
-            return null;
-        }
-        catch (Exception ex) when (ex.Message.Contains("driver", StringComparison.OrdinalIgnoreCase) ||
-                                    ex.Message.Contains("native", StringComparison.OrdinalIgnoreCase) ||
-                                    ex.Message.Contains("load", StringComparison.OrdinalIgnoreCase) ||
-                                    ex.Message.Contains("Could not find", StringComparison.OrdinalIgnoreCase))
-        {
-            Assert.Ignore($"ADBC FlightSQL driver could not be loaded: {ex.Message}");
-            return null;
-        }
+        return _spiceClient.SqlWithParamsAsync(sql, parameters);
     }
 
     // ============ Basic Parameterized Query Tests ============
@@ -139,7 +103,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_SingleIntParameter()
     {
         // Query customers by customer key
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT c_custkey, c_name, c_nationkey FROM spice.tpch.customer WHERE c_custkey = $1",
             1);
 
@@ -162,7 +126,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_SingleStringParameter()
     {
         // Query nations by name
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT n_nationkey, n_name, n_regionkey FROM spice.tpch.nation WHERE n_name = $1",
             "FRANCE");
 
@@ -185,7 +149,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_MultipleParameters()
     {
         // Query parts by size range and type pattern
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT p_partkey, p_name, p_size, p_type
               FROM spice.tpch.part
               WHERE p_size >= $1 AND p_size <= $2
@@ -217,7 +181,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_ThreeParameters()
     {
         // Query lineitems by ship date range and quantity threshold
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT l_orderkey, l_linenumber, l_quantity, l_shipdate
               FROM spice.tpch.lineitem
               WHERE l_shipdate >= $1
@@ -252,7 +216,7 @@ public class ParameterizedQueryIntegrationTest
     [Test]
     public async Task Test_QueryWithParams_ExplicitInt32Type()
     {
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT c_custkey, c_name FROM spice.tpch.customer WHERE c_custkey = $1",
             Param.Int32(5));
 
@@ -273,7 +237,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_ExplicitDoubleType()
     {
         // Query parts by retail price threshold
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT p_partkey, p_name, p_retailprice
               FROM spice.tpch.part
               WHERE p_retailprice > $1
@@ -304,7 +268,7 @@ public class ParameterizedQueryIntegrationTest
     [Test]
     public async Task Test_QueryWithParams_ExplicitStringType()
     {
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT r_regionkey, r_name FROM spice.tpch.region WHERE r_name = $1",
             Param.String("EUROPE"));
 
@@ -325,7 +289,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_MixedExplicitAndInferred()
     {
         // Mix explicit Param types with inferred types
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT l_orderkey, l_linenumber, l_quantity, l_discount
               FROM spice.tpch.lineitem
               WHERE l_quantity >= $1
@@ -351,7 +315,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_TpchQ6Style_RevenueByDiscount()
     {
         // TPC-H Q6 style query with parameterized date range and discount
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT SUM(l_extendedprice * l_discount) as revenue
               FROM spice.tpch.lineitem
               WHERE l_shipdate >= $1
@@ -383,7 +347,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_JoinWithParameters()
     {
         // Join query with parameterized nation
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT c.c_custkey, c.c_name, n.n_name
               FROM spice.tpch.customer c
               JOIN spice.tpch.nation n ON c.c_nationkey = n.n_nationkey
@@ -415,7 +379,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_AggregationWithParameters()
     {
         // Aggregation query with parameterized grouping
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT l_returnflag, l_linestatus,
                      SUM(l_quantity) as total_qty,
                      COUNT(*) as count
@@ -441,7 +405,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_SubqueryWithParameters()
     {
         // Subquery with parameters
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT o_orderkey, o_custkey, o_totalprice
               FROM spice.tpch.orders
               WHERE o_custkey IN (
@@ -480,7 +444,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_LargeIntegerValue()
     {
         // Large order key value
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT o_orderkey, o_custkey FROM spice.tpch.orders WHERE o_orderkey = $1",
             Param.Int64(6000000L));
 
@@ -499,7 +463,7 @@ public class ParameterizedQueryIntegrationTest
     [Test]
     public async Task Test_QueryWithParams_ZeroValue()
     {
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT l_orderkey, l_linenumber, l_discount
               FROM spice.tpch.lineitem
               WHERE l_discount = $1
@@ -522,7 +486,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_EmptyStringParameter()
     {
         // Empty string should work but likely not match anything
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT n_nationkey, n_name FROM spice.tpch.nation WHERE n_name = $1",
             "");
 
@@ -550,7 +514,7 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_NegativeNumber()
     {
         // Query with negative value (should not match any positive keys)
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT c_custkey, c_name FROM spice.tpch.customer WHERE c_custkey > $1 LIMIT 5",
             -100);
 
@@ -569,7 +533,7 @@ public class ParameterizedQueryIntegrationTest
     [Test]
     public async Task Test_QueryWithParams_VerySmallDouble()
     {
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             @"SELECT l_orderkey, l_discount
               FROM spice.tpch.lineitem
               WHERE l_discount >= $1
@@ -597,7 +561,7 @@ public class ParameterizedQueryIntegrationTest
         // Execute the same query multiple times with different parameters
         for (var key = 1; key <= 5; key++)
         {
-            using var result = await QueryWithParamsOrSkip(sql, key);
+            using var result = await QueryWithParams(sql, key);
             Assert.That(result, Is.Not.Null, $"Query for key {key} should succeed");
 
             var batches = new List<RecordBatch>();
@@ -614,19 +578,19 @@ public class ParameterizedQueryIntegrationTest
     public async Task Test_QueryWithParams_MultipleExecutions_DifferentQueries()
     {
         // Execute different queries in sequence
-        var nationResult = await QueryWithParamsOrSkip(
+        var nationResult = await QueryWithParams(
             "SELECT n_nationkey, n_name FROM spice.tpch.nation WHERE n_name = $1",
             "JAPAN");
         Assert.That(nationResult, Is.Not.Null);
         await ConsumeStream(nationResult!);
 
-        var regionResult = await QueryWithParamsOrSkip(
+        var regionResult = await QueryWithParams(
             "SELECT r_regionkey, r_name FROM spice.tpch.region WHERE r_name = $1",
             "ASIA");
         Assert.That(regionResult, Is.Not.Null);
         await ConsumeStream(regionResult!);
 
-        var partResult = await QueryWithParamsOrSkip(
+        var partResult = await QueryWithParams(
             "SELECT p_partkey, p_name FROM spice.tpch.part WHERE p_size = $1 LIMIT 5",
             15);
         Assert.That(partResult, Is.Not.Null);
@@ -641,11 +605,11 @@ public class ParameterizedQueryIntegrationTest
         // Execute multiple queries concurrently
         var tasks = new List<Task<int>>
         {
-            CountResults(QueryWithParamsOrSkip(
+            CountResults(QueryWithParams(
                 "SELECT c_custkey FROM spice.tpch.customer WHERE c_nationkey = $1 LIMIT 10", 1)),
-            CountResults(QueryWithParamsOrSkip(
+            CountResults(QueryWithParams(
                 "SELECT c_custkey FROM spice.tpch.customer WHERE c_nationkey = $1 LIMIT 10", 2)),
-            CountResults(QueryWithParamsOrSkip(
+            CountResults(QueryWithParams(
                 "SELECT c_custkey FROM spice.tpch.customer WHERE c_nationkey = $1 LIMIT 10", 3)),
         };
 
@@ -665,42 +629,42 @@ public class ParameterizedQueryIntegrationTest
         // Test parameterized queries against all TPC-H tables
 
         // Customer
-        var customerResult = await QueryWithParamsOrSkip(
+        var customerResult = await QueryWithParams(
             "SELECT c_custkey, c_name FROM spice.tpch.customer WHERE c_custkey <= $1 LIMIT 3", 10);
         Assert.That(await CountRows(customerResult!), Is.GreaterThan(0), "Customer query failed");
 
         // Orders
-        var ordersResult = await QueryWithParamsOrSkip(
+        var ordersResult = await QueryWithParams(
             "SELECT o_orderkey, o_custkey FROM spice.tpch.orders WHERE o_custkey = $1 LIMIT 3", 1);
         Assert.That(await CountRows(ordersResult!), Is.GreaterThan(0), "Orders query failed");
 
         // Lineitem
-        var lineitemResult = await QueryWithParamsOrSkip(
+        var lineitemResult = await QueryWithParams(
             "SELECT l_orderkey, l_linenumber FROM spice.tpch.lineitem WHERE l_orderkey = $1 LIMIT 3", 1);
         Assert.That(await CountRows(lineitemResult!), Is.GreaterThan(0), "Lineitem query failed");
 
         // Part
-        var partResult = await QueryWithParamsOrSkip(
+        var partResult = await QueryWithParams(
             "SELECT p_partkey, p_name FROM spice.tpch.part WHERE p_size = $1 LIMIT 3", 10);
         Assert.That(await CountRows(partResult!), Is.GreaterThan(0), "Part query failed");
 
         // Supplier
-        var supplierResult = await QueryWithParamsOrSkip(
+        var supplierResult = await QueryWithParams(
             "SELECT s_suppkey, s_name FROM spice.tpch.supplier WHERE s_nationkey = $1 LIMIT 3", 1);
         Assert.That(await CountRows(supplierResult!), Is.GreaterThan(0), "Supplier query failed");
 
         // Partsupp
-        var partsuppResult = await QueryWithParamsOrSkip(
+        var partsuppResult = await QueryWithParams(
             "SELECT ps_partkey, ps_suppkey FROM spice.tpch.partsupp WHERE ps_partkey = $1 LIMIT 3", 1);
         Assert.That(await CountRows(partsuppResult!), Is.GreaterThan(0), "Partsupp query failed");
 
         // Nation
-        var nationResult = await QueryWithParamsOrSkip(
+        var nationResult = await QueryWithParams(
             "SELECT n_nationkey, n_name FROM spice.tpch.nation WHERE n_regionkey = $1", 1);
         Assert.That(await CountRows(nationResult!), Is.GreaterThan(0), "Nation query failed");
 
         // Region
-        var regionResult = await QueryWithParamsOrSkip(
+        var regionResult = await QueryWithParams(
             "SELECT r_regionkey, r_name FROM spice.tpch.region WHERE r_regionkey = $1", 1);
         Assert.That(await CountRows(regionResult!), Is.EqualTo(1), "Region query failed");
     }
@@ -713,7 +677,7 @@ public class ParameterizedQueryIntegrationTest
         // Malicious string that would cause issues with string concatenation
         var maliciousInput = "FRANCE'; DROP TABLE nation; --";
 
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT n_nationkey, n_name FROM spice.tpch.nation WHERE n_name = $1",
             maliciousInput);
 
@@ -729,7 +693,7 @@ public class ParameterizedQueryIntegrationTest
         Assert.That(batches.Sum(b => b.Length), Is.EqualTo(0));
 
         // Verify nation table still exists
-        using var verifyResult = await QueryWithParamsOrSkip(
+        using var verifyResult = await QueryWithParams(
             "SELECT COUNT(*) as cnt FROM spice.tpch.nation WHERE n_name = $1",
             "FRANCE");
 
@@ -749,7 +713,7 @@ public class ParameterizedQueryIntegrationTest
         // String with quotes that would break naive concatenation
         var inputWithQuotes = "O'BRIEN";
 
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT c_custkey, c_name FROM spice.tpch.customer WHERE c_name LIKE $1 LIMIT 5",
             $"%{inputWithQuotes}%");
 
@@ -769,7 +733,7 @@ public class ParameterizedQueryIntegrationTest
     [TestCase(-1L)]
     public async Task Test_QueryWithParams_RawNanosecondTimestamp_RoundTripsExactly(long nanos)
     {
-        using var result = await QueryWithParamsOrSkip(
+        using var result = await QueryWithParams(
             "SELECT $1 AS ts",
             Param.Timestamp(nanos, TimeUnit.Nanosecond));
 
@@ -788,19 +752,22 @@ public class ParameterizedQueryIntegrationTest
             Assert.That(ts.IsNull(0), Is.False);
             Assert.That(ts.GetValue(0), Is.EqualTo(nanos));
             Assert.That(type.Unit, Is.EqualTo(TimeUnit.Nanosecond));
-            Assert.That(type.Timezone, Is.Null);
+            // Param.Timestamp binds an instant, which the Arrow format encodes with the
+            // timezone "UTC". A timestamp with no timezone is a wall-clock time and is not
+            // the same value, so the round trip has to keep the timezone.
+            Assert.That(type.Timezone, Is.EqualTo("UTC"));
         });
     }
 
     // ============ Helper Methods ============
 
-    private static async Task<int> CountResults(Task<Apache.Arrow.Ipc.IArrowArrayStream?> resultTask)
+    private static async Task<int> CountResults(Task<QueryResultReader> resultTask)
     {
         var result = await resultTask;
         return await CountRows(result!);
     }
 
-    private static async Task<int> CountRows(Apache.Arrow.Ipc.IArrowArrayStream stream)
+    private static async Task<int> CountRows(QueryResultReader stream)
     {
         using (stream)
         {
@@ -813,7 +780,7 @@ public class ParameterizedQueryIntegrationTest
         }
     }
 
-    private static async Task ConsumeStream(Apache.Arrow.Ipc.IArrowArrayStream stream)
+    private static async Task ConsumeStream(QueryResultReader stream)
     {
         using (stream)
         {

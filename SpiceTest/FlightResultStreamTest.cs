@@ -24,11 +24,12 @@ SOFTWARE.
 using Apache.Arrow;
 using Apache.Arrow.Types;
 using Grpc.Core;
+using Spice.Errors;
 
 namespace SpiceTest;
 
 /// <summary>
-/// Covers the stream <c>SqlAsync</c> returns against a loopback Flight server: the schema and
+/// Covers the reader <c>SqlAsync</c> returns against a loopback Flight server: the schema and
 /// batches it yields, that it reads one batch at a time, what disposing it does to the call,
 /// and which failures <c>SqlAsync</c> retries.
 /// </summary>
@@ -154,9 +155,9 @@ public class FlightResultStreamTest
 
         Assert.Multiple(() =>
         {
-            Assert.That(() => results.Schema, Throws.InstanceOf<ObjectDisposedException>());
             Assert.That(async () => await results.ReadNextRecordBatchAsync(), Throws.InstanceOf<ObjectDisposedException>());
             Assert.That(results.Dispose, Throws.Nothing);
+            Assert.That(results.Schema.GetFieldByIndex(0).Name, Is.EqualTo("n"), "the schema stays readable");
         });
     }
 
@@ -201,7 +202,7 @@ public class FlightResultStreamTest
 
     /// <summary>
     /// A query can fail part-way through running. Running it again from the client would repeat
-    /// whatever it did before failing, so only planning and opening the call are retried.
+    /// whatever it did before failing, so only asking for the result is retried.
     /// </summary>
     [Test]
     public async Task SqlAsync_DoesNotRetry_AQueryThatFailsOnceTheCallIsOpen()
@@ -211,11 +212,11 @@ public class FlightResultStreamTest
 
         using var client = server.BuildClient(maxRetries: 3);
 
-        var ex = Assert.CatchAsync<RpcException>(async () => await client.SqlAsync("SELECT n FROM t").WaitAsync(Timeout));
+        var ex = Assert.CatchAsync<SpiceException>(async () => await client.SqlAsync("SELECT n FROM t").WaitAsync(Timeout));
 
         Assert.Multiple(() =>
         {
-            Assert.That(ex!.StatusCode, Is.EqualTo(StatusCode.Internal));
+            Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.Internal));
             Assert.That(server.Script.GetFlightInfoCalls, Is.EqualTo(1));
             Assert.That(server.Script.DoGetCalls, Is.EqualTo(1));
         });

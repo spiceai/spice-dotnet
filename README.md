@@ -1,8 +1,8 @@
 # Dotnet Spice SDK
 
 Dotnet SDK for Spice.ai.
-- Minimum supported version: .NET 8.0
-- Supports .NET Standard 2.0+, .NET 8.0, .NET 9.0, and .NET 10.0.
+- Supports the .NET versions that Microsoft supports: today, .NET 10 and .NET 11.
+- Includes a .NET Standard 2.0 build for other runtimes. That build cannot apply custom TLS certificates; see [Custom Connection Settings](#custom-connection-settings).
 - Asynchronous I/O.
 
 ## Install
@@ -11,15 +11,9 @@ Dotnet SDK for Spice.ai.
 dotnet add package spiceai
 ```
 
-## Stability and Versioning
-
-`SpiceAI` follows [Semantic Versioning](https://semver.org). From 1.0.0, the public API is every public type and member of the package, and it changes incompatibly only in a new major version. Minor versions add to the API. Patch versions fix defects.
-
-Each pull request is checked against the last release with [.NET package validation](https://learn.microsoft.com/dotnet/fundamentals/apicompat/package-validation/overview), so a change that would break callers fails the build.
-
-To move from 0.5.x, see the [upgrade guide](https://github.com/spiceai/spice-dotnet/blob/trunk/docs/upgrade_guides/v1.0.0.md).
-
 ## Usage
+
+<!-- NOTE: If you're changing the code examples below, make sure you update `tests/readme_test.rs`. -->
 
 ### Self-Hosted Spice Runtime
 
@@ -35,36 +29,34 @@ using var client = new SpiceClientBuilder().Build();
 
 #### Sql
 
-`SqlAsync` runs a query against the Flight endpoint and streams the results back as Arrow record batches:
+`SqlAsync` runs a query against the Flight endpoint and streams the results back synchronously:
 
 ```csharp
 using Spice;
 
 using var client = new SpiceClientBuilder().Build();
 
-using var results = await client.SqlAsync("SELECT * FROM my_table LIMIT 10;");
+using var data = await client.SqlAsync("SELECT * FROM my_table LIMIT 10;");
 
-while (await results.ReadNextRecordBatchAsync() is { } batch)
+await foreach (var batch in data)
 {
-    using (batch)
-    {
-        Console.WriteLine($"{batch.Length} rows, {batch.ColumnCount} columns");
-    }
+    // Process each Arrow RecordBatch...
 }
 ```
 
-`SqlAsync`, `SqlWithParamsAsync` and `AsyncQuery.GetResultsAsync` all return an `IArrowArrayStream` (from `Apache.Arrow.Ipc`). `Schema` describes the columns, and `ReadNextRecordBatchAsync` returns the next record batch, or `null` after the last one.
+`SqlAsync` and `SqlWithParamsAsync` return a `QueryResultReader` (namespace `Spice.Query`). It streams the result as
+Arrow record batches:
 
-`SqlAsync` reads each batch from the runtime when you ask for it, so a large result is not held in memory. Dispose the stream when you are done with it. Disposing it before the last batch cancels the call to the runtime.
+- `Schema` is the schema of the result.
+- `await foreach` reads every batch. Pass a token with `data.WithCancellation(token)`.
+- `ReadNextRecordBatchAsync(cancellationToken)` reads one batch and returns `null` at the end of the result.
+- The reader implements Arrow's `IArrowArrayStream`, so it can be passed to code that takes one.
+- A read stops when its token is cancelled and throws `OperationCanceledException`. The result cannot be read further after that.
+- Dispose the reader when you are done with it, also when you stop before the end of the result.
 
 ##### Parameterized Queries with Positional Placeholders
 
-For queries with user input, use `SqlWithParamsAsync` with positional placeholders (`$1`, `$2`, etc.) instead of interpolating values into the SQL string. This uses the ADBC protocol and supports explicit type specification:
-
-> **Note**: The `SqlWithParamsAsync` method requires the ADBC FlightSQL driver to support prepared statements.
-> The pure C# driver (`Apache.Arrow.Adbc.Drivers.FlightSql`) currently does not implement `Prepare()`.
-> For full parameterized query support, the Go-based interop driver (`Apache.Arrow.Adbc.Drivers.Interop.FlightSql`)
-> is required. See the [Apache ADBC documentation](https://arrow.apache.org/adbc/) for more details.
+For queries with user input, use `SqlWithParamsAsync` with positional placeholders (`$1`, `$2`, etc.) instead of interpolating values into the SQL string. The query runs as a Flight SQL prepared statement over the same connection as `SqlAsync`, on every platform that .NET runs on, and supports explicit type specification:
 
 ```csharp
 using Spice;
@@ -73,18 +65,20 @@ using Spice.Params;
 using var client = new SpiceClientBuilder().Build();
 
 // Basic usage with type inference
-using var data = await client.SqlWithParamsAsync(
+var data = await client.SqlWithParamsAsync(
     "SELECT * FROM products WHERE id = $1 AND price >= $2",
     42,           // Inferred as Int32
     10.50         // Inferred as Double
 );
 
 // Read the results as Arrow data
-while (await data.ReadNextRecordBatchAsync() is { } batch)
+await foreach (var batch in data)
 {
     // Process batch...
 }
 ```
+
+A `decimal` binds as `Decimal128(38, 10)`. The scale follows the value when that type cannot hold it: `0.12345678901m` binds as `Decimal128(38, 11)`, and a value with 29 integer digits as `Decimal128(38, 9)`. Use `Param.Decimal128(value, precision, scale)` to choose the type yourself.
 
 ##### Explicit Type Control with the Param Class
 
@@ -97,7 +91,7 @@ using Spice.Params;
 using var client = new SpiceClientBuilder().Build();
 
 // Explicitly typed parameters
-using var data = await client.SqlWithParamsAsync(
+var data = await client.SqlWithParamsAsync(
     "SELECT * FROM orders WHERE customer_id = $1 AND order_date >= $2 AND total > $3",
     Param.Int64(12345),                           // Explicit Int64
     Param.Date32(new DateTime(2024, 1, 1)),       // Date without time
@@ -106,14 +100,17 @@ using var data = await client.SqlWithParamsAsync(
 
 // Supported Param types:
 // - Integers: Param.Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64
-// - Floating point: Param.Float, Double
-// - Text/Binary: Param.String, Binary
+// - Floating point: Param.Float, Double, HalfFloat
+// - Text/Binary: Param.String, LargeString, Binary, LargeBinary, FixedSizeBinary
 // - Boolean: Param.Boolean
 // - Date/Time: Param.Date32, Date64, Time32, Time64, Timestamp
-// - Duration: Param.DurationSeconds, DurationMilliseconds, DurationMicroseconds, DurationNanoseconds
+// - Duration: Param.Duration (a TimeSpan or a count of microseconds, sent as Int64 microseconds)
+// - Interval: Param.MonthInterval, DayTimeInterval, MonthDayNanoInterval
 // - Decimal: Param.Decimal128, Decimal256
 // - Null: Param.Null
 ```
+
+`Param.FixedSizeBinary(bytes, byteWidth)` takes exactly `byteWidth` bytes; any other length throws `ArgumentException` when the query is sent.
 
 `Param.Timestamp(DateTime | DateTimeOffset, unit)` binds the instant as a count of `unit` since the Unix epoch, flooring any finer remainder. A nanosecond timestamp only covers 1677-09-21 to 2262-04-11 UTC, so an instant outside that range throws `ArgumentOutOfRangeException` instead of binding a wrapped value; use `TimeUnit.Microsecond` for it. `Param.Timestamp(long, unit)` binds the number exactly as given.
 
@@ -122,7 +119,7 @@ using var data = await client.SqlWithParamsAsync(
 You can mix inferred and explicit types in the same query:
 
 ```csharp
-using var data = await client.SqlWithParamsAsync(
+var data = await client.SqlWithParamsAsync(
     "SELECT * FROM users WHERE name = $1 AND age > $2 AND verified = $3",
     "John",                    // Inferred as String
     Param.Int16(18),           // Explicit Int16
@@ -130,41 +127,64 @@ using var data = await client.SqlWithParamsAsync(
 );
 ```
 
-#### Cancellation
+#### Error Handling
 
-Every `...Async` method takes a `CancellationToken`. Cancelling it throws `OperationCanceledException` and cancels the call to the runtime.
+A call to the runtime that fails throws `SpiceException`. Every method that talks to the runtime throws it: `SqlAsync`, `SqlWithParamsAsync`, the async query methods, and the HTTP methods (`RefreshDatasetAsync`, `SearchAsync`, `GetRuntimeStatusAsync`, `ListActiveQueriesAsync`, `CancelActiveQueryAsync`, `NsqlAsync` and `NsqlGenerateSqlAsync`). A read from a result also throws it when the stream breaks before its end.
+
+- `Status` is a `SpiceStatus` that says why the call failed.
+- `Message` is the message the runtime sent.
+- `InnerException` is the error of the underlying connection, when there is one.
 
 ```csharp
 using Spice;
+using Spice.Errors;
 
 using var client = new SpiceClientBuilder().Build();
-using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
-using var results = await client.SqlAsync("SELECT * FROM my_table", cts.Token);
-
-while (await results.ReadNextRecordBatchAsync(cts.Token) is { } batch)
+try
 {
-    using (batch)
-    {
-        // Process batch...
-    }
+    var data = await client.SqlAsync("SELECT * FROM no_such_table");
+}
+catch (SpiceException e) when (e.Status == SpiceStatus.InvalidArgument)
+{
+    Console.WriteLine($"The runtime rejected the query: {e.Message}");
+}
+catch (SpiceException e) when (e.Status == SpiceStatus.Unavailable)
+{
+    Console.WriteLine($"The runtime could not be reached: {e.Message}");
 }
 ```
 
-The token passed to `SqlAsync` covers starting the query: planning it, the wait between retries, and the wait for the result schema. Reading takes a token of its own. Cancelling a read cancels the call, so the stream cannot be read again.
+Each `SpiceStatus` has the name and the meaning of a [gRPC status code](https://grpc.io/docs/guides/status-codes/). A Flight call reports the code the runtime sent. An HTTP call reports the status that matches the HTTP status code of the response, so a failure reads the same on both:
 
-A token cannot follow a `params` array. To cancel a parameterized query, pass the parameters as a collection:
+| `SpiceStatus` | When | HTTP status code |
+| --- | --- | --- |
+| `InvalidArgument` | The runtime rejected the request: invalid SQL, an unknown table or column, a missing parameter value. | 400, 422 |
+| `FailedToAuthenticate` | The runtime did not accept the API key (gRPC `UNAUTHENTICATED`). | 401 |
+| `PermissionDenied` | The API key is valid but does not allow the operation. | 403 |
+| `NotFound` | What the request names does not exist. | 404 |
+| `FailedPrecondition` | The runtime is not in a state to do what was asked. | 409 |
+| `ResourceExhausted` | A limit was exceeded, such as a rate limit or the size of a message. | 429 |
+| `Unavailable` | The runtime could not be reached, or is not serving requests. | 502, 503 |
+| `DeadlineExceeded` | The runtime, or the request, ran out of time. | 408, 504 |
+| `Unimplemented` | The runtime does not support the operation. | 501 |
+| `Internal` | The runtime reported an error of its own, or answered in a way the SDK could not read. | 500 |
+| `Cancelled` | The call was cancelled, and not by the caller's token. | 499 |
+| `Unknown` | The failure fits none of the others. | any other |
 
-```csharp
-using var data = await client.SqlWithParamsAsync(
-    "SELECT * FROM products WHERE id = $1 AND price >= $2",
-    new object?[] { 42, 10.50 },
-    cts.Token);
-```
+The other values are `AlreadyExists`, `Aborted`, `OutOfRange` and `DataLoss`.
 
-`QueryWithParamsAsync` has the same pair of overloads. A token passed after the values of a `params` call (`SqlWithParamsAsync(sql, 42, cts.Token)`) would bind as a third parameter, so both methods reject it with an `ArgumentException`.
+`Build()` signs in to Spice Cloud when it is given a Spice Cloud key. It throws `SpiceException` with `FailedToAuthenticate` when the key is refused, and with the status of what went wrong otherwise, such as `Unavailable` when Spice Cloud cannot be reached.
 
-`SqlWithParamsAsync` runs through the ADBC driver, whose calls block and cannot be interrupted once they have started. Its token is checked before the driver prepares the statement, before it executes it, and while waiting to retry. Use `SqlAsync` for a query that has to stop the moment it is cancelled.
+Other failures use the standard .NET exceptions:
+
+- Cancelling a call or a read through its `CancellationToken` throws `OperationCanceledException`. Cancelling a read ends its result.
+- An invalid argument throws `ArgumentException` before anything is sent: empty SQL, a parameter of a type that cannot be bound, or a `Param` whose value its Arrow type cannot carry, such as `new Param("abc", new Int32Type())`.
+- A configuration that cannot work throws from `Build()`; see [Custom Connection Settings](#custom-connection-settings).
+
+`SqlAsync` and `SqlWithParamsAsync` repeat the steps that come before the result is fetched when one of them fails with `Unavailable`, `DeadlineExceeded`, `Aborted`, `Internal` or `Unknown`, up to the number of times set with `WithMaxRetries` (3 by default), before they throw. For a parameterized query those steps are creating the statement, binding its parameters and asking for the result.
+
+Fetching the result is not repeated. A failure there does not say whether the runtime ran the statement, so the SDK does not send it again: a statement that changes data would change it twice. Send the query again yourself when that is safe.
 
 #### Refresh Dataset
 
@@ -292,7 +312,7 @@ opentelemetry  127.0.0.1:50051    Ready
 `Status` is a `ComponentStatus` (`Initializing`, `Ready`, `Disabled`, `Error`, `Refreshing`,
 `ShuttingDown`, or `NotLoaded`). A state this SDK version does not recognize reads as `Unknown`,
 and `StatusText` keeps the value the runtime sent. Unlike the probes above,
-`GetRuntimeStatusAsync` throws `HttpRequestException` when the runtime is unreachable.
+`GetRuntimeStatusAsync` throws `SpiceException` with `SpiceStatus.Unavailable` when the runtime is unreachable.
 
 #### Custom Connection Settings
 
@@ -316,13 +336,26 @@ using var tlsClient = new SpiceClientBuilder()
 `WithFlightAddress` accepts `grpc://`, `grpc+tcp://`, `grpc+tls://`, `http://`, and `https://` addresses.
 `grpc+tls://` and `https://` connect over TLS. Any other scheme throws an `ArgumentException`.
 
+TLS is asked for with `WithTls()`, `WithTlsRootCertificate` or `WithTlsClientCertificate`. An address passed to
+`WithFlightAddress` or `WithHttpAddress` whose scheme has no TLS (`grpc://`, `grpc+tcp://`, `http://`) contradicts
+that, and `Build()` throws `InvalidOperationException` instead of connecting without TLS. With TLS asked for, the
+HTTP address must be an `https://` address. An address that is not
+set stays at its local default (`http://localhost:50051`, `http://localhost:8090`), which has no TLS: the client is
+built, and the calls that would use that address throw `InvalidOperationException`. Set both addresses when both
+are used.
+
 The Flight client accepts messages of up to 100 MiB, the same limit the runtime applies to messages it receives.
 The runtime sends each record batch as one message, so a batch of wide rows (nested columns, long strings) can be larger than gRPC's default of 4 MiB.
 
 For a runtime whose certificate is signed by a private CA, or one that requires client certificates (mTLS), pass
-the PEM files. On .NET 8 and later they apply to every call: `SqlAsync`, `SqlWithParamsAsync`, and the HTTP methods.
-On .NET Standard 2.0 only `SqlWithParamsAsync` uses them; `SqlAsync` and the HTTP methods use the system trust store
-and present no client certificate.
+the PEM files. On .NET 10 and later they apply to every call: `SqlAsync`, `SqlWithParamsAsync`, and the HTTP methods.
+
+With `WithTlsRootCertificate`, the CA in the file is the only trust anchor: the system certificate store is not
+used. The server's certificate must chain to that CA and must be issued for the host in the address.
+
+The .NET Standard 2.0 build of the SDK cannot apply them. In that build `Build()` throws `NotSupportedException`
+when either is configured. Without them, that build verifies the server against the system trust store. An
+application that targets .NET 8 or .NET 9 gets the .NET Standard 2.0 build.
 
 ```csharp
 using var mtlsClient = new SpiceClientBuilder()
@@ -373,7 +406,7 @@ using var client = new SpiceClientBuilder()
     .WithSpiceCloud("API_KEY")
     .Build();
 
-using var results = await client.SqlAsync("SELECT * FROM eth.recent_blocks LIMIT 10;");
+var data = await client.SqlAsync("SELECT * FROM eth.recent_blocks LIMIT 10;");
 ```
 
 Use `SqlWithParamsAsync` with positional placeholders (`$1`, `$2`, etc.) for queries with user input — see [Parameterized Queries with Positional Placeholders](#parameterized-queries-with-positional-placeholders) above.
@@ -484,11 +517,6 @@ var query = await client.QueryAsync("SELECT * FROM taxi_trips");
 await query.WaitAsync();
 
 using var results = await query.GetResultsAsync();
-
-while (await results.ReadNextRecordBatchAsync() is { } batch)
-{
-    // Process batch...
-}
 ```
 
 `QueryWithParamsAsync` submits a parameterized query the same way, binding `$1`, `$2`,
@@ -509,7 +537,7 @@ using var client = new SpiceClientBuilder().Build();
 
 var result = await client.NsqlAsync(new NsqlRequest("top 5 customers by revenue"));
 
-Console.WriteLine(result.Sql);
+Console.WriteLine(result.SQL);
 foreach (var row in result.Data)
 {
     Console.WriteLine(row["customer_id"]);
@@ -521,19 +549,25 @@ var sql = await client.NsqlGenerateSqlAsync(new NsqlRequest("how many orders"));
 
 ### Memory Management
 
-`SpiceClient` holds a gRPC channel, an HTTP client and, after the first parameterized query, a native driver connection. Create one client for the lifetime of the application, share it between threads, and dispose it when the application shuts down:
+The `SpiceClient` implements `IDisposable` and should be properly disposed to release network resources (gRPC channels, HTTP clients). Use the `using` statement or `using` declaration for automatic disposal:
 
 ```csharp
-using Spice;
+// Using statement (automatically disposes when scope exits)
+using (var client = new SpiceClientBuilder().WithSpiceCloud("API_KEY").Build())
+{
+    var data = await client.SqlAsync("SELECT * FROM tpch.customer LIMIT 10;");
+    // Process data...
+} // Client is disposed here
 
-// Using declaration: the client is disposed at the end of the scope
+// Or using declaration (C# 8.0+)
 using var client = new SpiceClientBuilder().WithSpiceCloud("API_KEY").Build();
-
-// Each result is a stream of its own, and is disposed on its own
-using var results = await client.SqlAsync("SELECT * FROM tpch.customer LIMIT 10;");
+var data = await client.SqlAsync("SELECT * FROM tpch.customer LIMIT 10;");
+// Client is disposed at end of scope
 ```
 
-Each result stream holds an open call to the runtime until it is disposed or read to the end, and a record batch holds native memory until it is disposed. Dispose both.
+**Important**: Always dispose of `SpiceClient` instances to prevent resource leaks, especially in long-running applications or when creating multiple client instances.
+
+Dispose each `QueryResultReader` as well. Disposing the reader of a parameterized query closes its prepared statement on the runtime. Disposing the client waits up to five seconds for closes that are still on their way.
 
 ## Documentation
 

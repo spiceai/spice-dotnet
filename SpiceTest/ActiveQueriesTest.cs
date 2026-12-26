@@ -25,6 +25,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Spice;
+using Spice.Errors;
 using Spice.Query;
 
 namespace SpiceTest;
@@ -84,8 +85,9 @@ public class ActiveQueriesTest
         using var runtime = new StubRuntime((_, _) => (HttpStatusCode.Forbidden, "write access required"));
         using var client = new SpiceClientBuilder().WithHttpAddress(runtime.Address).Build();
 
-        var ex = Assert.ThrowsAsync<HttpRequestException>(async () => await client.ListActiveQueriesAsync());
-        Assert.That(ex!.Message, Does.Contain("write access"));
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.ListActiveQueriesAsync());
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.PermissionDenied));
+        Assert.That(ex.Message, Does.Contain("write access"));
     }
 
     [Test]
@@ -94,8 +96,9 @@ public class ActiveQueriesTest
         using var runtime = new StubRuntime((_, _) => (HttpStatusCode.InternalServerError, "boom"));
         using var client = new SpiceClientBuilder().WithHttpAddress(runtime.Address).Build();
 
-        var ex = Assert.ThrowsAsync<HttpRequestException>(async () => await client.ListActiveQueriesAsync());
-        Assert.That(ex!.Message, Does.Contain("500"));
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.ListActiveQueriesAsync());
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.Internal));
+        Assert.That(ex.Message, Does.Contain("500"));
     }
 
     // ==================== CancelActiveQueryAsync ====================
@@ -162,8 +165,9 @@ public class ActiveQueriesTest
         using var runtime = new StubRuntime((_, _) => (HttpStatusCode.NotFound, """{"error":"not found"}"""));
         using var client = new SpiceClientBuilder().WithHttpAddress(runtime.Address).Build();
 
-        var ex = Assert.ThrowsAsync<HttpRequestException>(async () => await client.CancelActiveQueryAsync(ValidQueryId));
-        Assert.That(ex!.Message, Does.Contain("already finished"));
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.CancelActiveQueryAsync(ValidQueryId));
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.NotFound));
+        Assert.That(ex.Message, Does.Contain("already finished"));
     }
 
     [Test]
@@ -172,8 +176,10 @@ public class ActiveQueriesTest
         using var runtime = new StubRuntime((_, _) => (HttpStatusCode.BadRequest, """{"error":"Invalid query_id"}"""));
         using var client = new SpiceClientBuilder().WithHttpAddress(runtime.Address).Build();
 
-        var ex = Assert.ThrowsAsync<ArgumentException>(async () => await client.CancelActiveQueryAsync(ValidQueryId));
-        Assert.That(ex!.Message, Does.Contain("not a valid UUID"));
+        // The SDK accepted the shape of the ID and sent it, so this is the runtime's verdict.
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.CancelActiveQueryAsync(ValidQueryId));
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.InvalidArgument));
+        Assert.That(ex.Message, Does.Contain("not a valid UUID"));
     }
 
     [Test]
@@ -182,8 +188,9 @@ public class ActiveQueriesTest
         using var runtime = new StubRuntime((_, _) => (HttpStatusCode.Forbidden, "write access required"));
         using var client = new SpiceClientBuilder().WithHttpAddress(runtime.Address).Build();
 
-        var ex = Assert.ThrowsAsync<HttpRequestException>(async () => await client.CancelActiveQueryAsync(ValidQueryId));
-        Assert.That(ex!.Message, Does.Contain("write access"));
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.CancelActiveQueryAsync(ValidQueryId));
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.PermissionDenied));
+        Assert.That(ex.Message, Does.Contain("write access"));
     }
 
     [Test]
@@ -192,8 +199,9 @@ public class ActiveQueriesTest
         using var runtime = new StubRuntime((_, _) => (HttpStatusCode.InternalServerError, "boom"));
         using var client = new SpiceClientBuilder().WithHttpAddress(runtime.Address).Build();
 
-        var ex = Assert.ThrowsAsync<HttpRequestException>(async () => await client.CancelActiveQueryAsync(ValidQueryId));
-        Assert.That(ex!.Message, Does.Contain("500"));
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await client.CancelActiveQueryAsync(ValidQueryId));
+        Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.Internal));
+        Assert.That(ex.Message, Does.Contain("500"));
     }
 
     // ==================== ActiveQuery.StartedAt ====================

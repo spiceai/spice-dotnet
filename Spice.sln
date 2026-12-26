@@ -4,6 +4,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Spice", "Spice\Spice.csproj
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SpiceTest", "SpiceTest\SpiceTest.csproj", "{2B63CBFD-EAE1-4072-AE24-FCB00DBC6F9B}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SpiceTest.NetStandard", "SpiceTest.NetStandard\SpiceTest.NetStandard.csproj", "{1DEFEBAF-BC17-4A60-9519-74500A615B8D}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -18,5 +20,9 @@ Global
 		{2B63CBFD-EAE1-4072-AE24-FCB00DBC6F9B}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{2B63CBFD-EAE1-4072-AE24-FCB00DBC6F9B}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{2B63CBFD-EAE1-4072-AE24-FCB00DBC6F9B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1DEFEBAF-BC17-4A60-9519-74500A615B8D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1DEFEBAF-BC17-4A60-9519-74500A615B8D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1DEFEBAF-BC17-4A60-9519-74500A615B8D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1DEFEBAF-BC17-4A60-9519-74500A615B8D}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

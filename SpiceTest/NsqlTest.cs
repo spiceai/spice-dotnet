@@ -25,6 +25,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Spice;
+using Spice.Errors;
 using Spice.Nsql;
 
 namespace SpiceTest;
@@ -256,14 +257,15 @@ public class NsqlTest
     [Test]
     public void Test_NsqlAsync_ErrorSurfacesResponseBody()
     {
-        var ex = Assert.ThrowsAsync<HttpRequestException>(async () => await CaptureAsync(
+        var ex = Assert.ThrowsAsync<SpiceException>(async () => await CaptureAsync(
             client => client.NsqlAsync(new NsqlRequest("how many orders")),
             statusCode: HttpStatusCode.BadRequest,
             responseBody: "No model specified and no compatible LLM model is configured."));
 
         Assert.Multiple(() =>
         {
-            Assert.That(ex!.Message, Does.Contain("No model specified"));
+            Assert.That(ex!.Status, Is.EqualTo(SpiceStatus.InvalidArgument));
+            Assert.That(ex.Message, Does.Contain("No model specified"));
             Assert.That(ex.Message, Does.Contain("400"));
         });
     }
