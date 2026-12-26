@@ -120,10 +120,7 @@ internal class SpiceHttpClient : ISpiceHttpClient
             httpClient.DefaultRequestHeaders.Add("X-API-Key", apiKey);
         }
 
-        if (!string.IsNullOrEmpty(userAgent))
-        {
-            httpClient.DefaultRequestHeaders.Add("User-Agent", userAgent);
-        }
+        httpClient.DefaultRequestHeaders.Add("User-Agent", UserAgentHelper.BuildUserAgent(userAgent));
     }
 
     /// <summary>
