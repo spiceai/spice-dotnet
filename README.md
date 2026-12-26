@@ -184,6 +184,8 @@ Other failures use the standard .NET exceptions:
 
 `SqlAsync` and `SqlWithParamsAsync` repeat the steps that come before the result is fetched when one of them fails with `Unavailable`, `DeadlineExceeded`, `Aborted`, `Internal` or `Unknown`, up to the number of times set with `WithMaxRetries` (3 by default), before they throw. For a parameterized query those steps are creating the statement, binding its parameters and asking for the result.
 
+Each retry is reported as a warning through `System.Diagnostics.Trace`, with the wait before the next attempt and the error. Add a listener to see them, for example `Trace.Listeners.Add(new ConsoleTraceListener())`. The SDK writes nothing to standard output.
+
 Fetching the result is not repeated. A failure there does not say whether the runtime ran the statement, so the SDK does not send it again: a statement that changes data would change it twice. Send the query again yourself when that is safe.
 
 #### Refresh Dataset
