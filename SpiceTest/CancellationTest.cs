@@ -30,13 +30,16 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Spice;
 using Spice.Datasets;
+using Spice.Errors;
+using static SpiceTest.FlightSqlTestServer;
 
 namespace SpiceTest;
 
 /// <summary>
 /// Covers the <see cref="CancellationToken"/> of each method that gained one in 1.0: that
-/// cancelling it throws <see cref="OperationCanceledException"/>, and that the call it was
-/// passed to stops on the server. Uses loopback servers; no Spice runtime is required.
+/// cancelling it throws <see cref="OperationCanceledException"/> carrying that token, that the
+/// call it was passed to stops on the server, and that a call the runtime cancels is a
+/// <see cref="SpiceException"/> instead. Uses loopback servers; no Spice runtime is required.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -80,9 +83,13 @@ public class CancellationTest
         await planning.Task.WaitAsync(Timeout);
         cts.Cancel();
 
-        Assert.That(async () => await pending.WaitAsync(Timeout), Throws.InstanceOf<OperationCanceledException>());
+        var thrown = Assert.CatchAsync<OperationCanceledException>(async () => await pending.WaitAsync(Timeout));
         await server.Script.GetFlightInfoCancelled.Task.WaitAsync(Timeout);
-        Assert.That(server.Script.DoGetCalls, Is.Zero);
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.CancellationToken, Is.EqualTo(cts.Token));
+            Assert.That(server.Script.DoGetCalls, Is.Zero);
+        });
     }
 
     [Test]
@@ -104,8 +111,9 @@ public class CancellationTest
         await executing.Task.WaitAsync(Timeout);
         cts.Cancel();
 
-        Assert.That(async () => await pending.WaitAsync(Timeout), Throws.InstanceOf<OperationCanceledException>());
+        var thrown = Assert.CatchAsync<OperationCanceledException>(async () => await pending.WaitAsync(Timeout));
         await server.Script.DoGetCancelled.Task.WaitAsync(Timeout);
+        Assert.That(thrown!.CancellationToken, Is.EqualTo(cts.Token));
     }
 
     /// <summary>
@@ -366,19 +374,154 @@ public class CancellationTest
 
     // ==================== SqlWithParamsAsync ====================
 
-    /// <summary>
-    /// Runs before the native driver is loaded, so it needs neither the driver nor a runtime.
-    /// </summary>
-    [Test]
-    public void SqlWithParamsAsync_WithACancelledToken_ThrowsBeforeTheDriverRuns()
+    // The calls a parameterized query makes before its result can be read, in order.
+    private static readonly string[] PreparedStatementCalls =
     {
-        using var client = new SpiceClientBuilder().WithFlightAddress("grpc://127.0.0.1:1").Build();
+        CreatePreparedStatement, DoPutRpc, GetFlightInfoRpc, DoGetRpc,
+    };
+
+    private static SpiceClient ClientFor(WebApplication app, int maxRetries = 0) =>
+        new SpiceClientBuilder().WithFlightAddress(FlightAddress(app)).WithMaxRetries(maxRetries).Build();
+
+    [Test]
+    public async Task SqlWithParamsAsync_WithACancelledToken_DoesNotCallTheRuntime()
+    {
+        var state = new ServerState();
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
-        Assert.That(
-            async () => await client.SqlWithParamsAsync("SELECT $1", new object?[] { 1 }, cts.Token),
-            Throws.InstanceOf<OperationCanceledException>());
+        var thrown = Assert.CatchAsync<OperationCanceledException>(
+            async () => await client.SqlWithParamsAsync("SELECT $1", new object?[] { 1L }, cts.Token));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.CancellationToken, Is.EqualTo(cts.Token));
+            Assert.That(state.Calls, Is.Empty);
+        });
+    }
+
+    /// <summary>
+    /// The token is passed to each call, not only checked between them: whichever call is
+    /// waiting for the runtime when the token is cancelled stops, on the client and on the
+    /// server. A statement that was created by then is closed.
+    /// </summary>
+    [TestCaseSource(nameof(PreparedStatementCalls))]
+    public async Task SqlWithParamsAsync_CancelledDuringACall_ThrowsAndStopsThatCall(string rpc)
+    {
+        var state = new ServerState();
+        state.Holds[rpc] = true;
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+        using var cts = new CancellationTokenSource();
+
+        var pending = client.SqlWithParamsAsync("SELECT $1", new object?[] { 1L }, cts.Token);
+        await WaitForAsync(() => state.Calls.Any(call => call.Rpc == rpc));
+        Assert.That(pending.IsCompleted, Is.False, "the call is held");
+        cts.Cancel();
+
+        var thrown = Assert.CatchAsync<OperationCanceledException>(async () => await pending.WaitAsync(Timeout));
+        var closes = rpc == CreatePreparedStatement ? 0 : 1;
+        await WaitForAsync(() => state.CancelledCalls.Contains(rpc) && state.ClosedHandles.Count == closes);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.CancellationToken, Is.EqualTo(cts.Token));
+            Assert.That(state.CancelledCalls, Is.EqualTo(new[] { rpc }), "the runtime saw the call cancelled");
+            Assert.That(state.ClosedHandles, Has.Count.EqualTo(closes), "a statement that was created is closed");
+            Assert.That(
+                state.Calls.Select(call => call.Rpc).Where(PreparedStatementCalls.Contains),
+                Is.EqualTo(PreparedStatementCalls.TakeWhile(call => call != rpc).Append(rpc)),
+                "no call follows the one that was cancelled");
+        });
+    }
+
+    /// <summary>
+    /// Without the token the client would wait out every retry: 1.5 s, then 3 s, then 4.5 s.
+    /// </summary>
+    [Test]
+    public async Task SqlWithParamsAsync_CancelledWhileWaitingToRetry_ThrowsWithoutRetrying()
+    {
+        var state = new ServerState();
+        state.Failures[CreatePreparedStatement] = new Status(StatusCode.Unavailable, "the runtime is starting");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app, maxRetries: 3);
+        using var cts = new CancellationTokenSource();
+
+        var pending = client.SqlWithParamsAsync("SELECT $1", new object?[] { 1L }, cts.Token);
+        await WaitForAsync(() => state.Calls.Any(call => call.Rpc == CreatePreparedStatement));
+        cts.Cancel();
+
+        var thrown = Assert.CatchAsync<OperationCanceledException>(async () => await pending.WaitAsync(Timeout));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.CancellationToken, Is.EqualTo(cts.Token));
+            Assert.That(state.Calls.Count(call => call.Rpc == CreatePreparedStatement), Is.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// The token covers starting the query. A caller that passes a timeout for that must not
+    /// lose the result when the timeout fires later.
+    /// </summary>
+    [Test]
+    public async Task SqlWithParamsAsync_TokenCancelledAfterItReturns_LeavesTheReaderReadable()
+    {
+        var state = new ServerState { Batches = 2 };
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+        using var cts = new CancellationTokenSource();
+        using var results = await client.SqlWithParamsAsync("SELECT $1", new object?[] { 1L }, cts.Token).WaitAsync(Timeout);
+
+        cts.Cancel();
+
+        long rows = 0;
+        await foreach (var batch in results)
+        {
+            using (batch)
+            {
+                rows += batch.Length;
+            }
+        }
+
+        Assert.That(rows, Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// Only the caller's own token makes a cancellation. A call the runtime cancels while that
+    /// token is live is a failure, and is reported as one.
+    /// </summary>
+    [TestCaseSource(nameof(PreparedStatementCalls))]
+    public async Task ACallTheRuntimeCancels_WhileTheCallersTokenIsLive_IsASpiceException(string rpc)
+    {
+        var state = new ServerState();
+        state.Failures[rpc] = new Status(StatusCode.Cancelled, "cancelled by the runtime");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+        using var cts = new CancellationTokenSource();
+
+        var thrown = Assert.CatchAsync<SpiceException>(
+            async () => await client.SqlWithParamsAsync("SELECT $1", new object?[] { 1L }, cts.Token).WaitAsync(Timeout));
+
+        Assert.That(thrown!.Status, Is.EqualTo(SpiceStatus.Cancelled));
+    }
+
+    [Test]
+    public async Task SqlAsync_ACallTheRuntimeCancels_WhileTheCallersTokenIsLive_IsASpiceException(
+        [Values(GetFlightInfoRpc, DoGetRpc)] string rpc)
+    {
+        var state = new ServerState { Result = ResultKind.Fixed };
+        state.Failures[rpc] = new Status(StatusCode.Cancelled, "cancelled by the runtime");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+        using var cts = new CancellationTokenSource();
+
+        var thrown = Assert.CatchAsync<SpiceException>(
+            async () => await client.SqlAsync("SELECT 1", cts.Token).WaitAsync(Timeout));
+
+        Assert.That(thrown!.Status, Is.EqualTo(SpiceStatus.Cancelled));
     }
 
     [Test]
@@ -408,8 +551,9 @@ public class CancellationTest
         Assert.That(await runtime.Received.Task.WaitAsync(Timeout), Is.EqualTo("/v1/datasets/taxi_trips/acceleration/refresh"));
         cts.Cancel();
 
-        Assert.That(async () => await pending.WaitAsync(Timeout), Throws.InstanceOf<OperationCanceledException>());
+        var thrown = Assert.CatchAsync<OperationCanceledException>(async () => await pending.WaitAsync(Timeout));
         await runtime.Aborted.Task.WaitAsync(Timeout);
+        Assert.That(thrown!.CancellationToken, Is.EqualTo(cts.Token));
     }
 
     [Test]
