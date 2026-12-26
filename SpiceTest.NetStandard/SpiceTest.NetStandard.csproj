@@ -32,6 +32,12 @@
         <Compile Include="..\SpiceTest\TestPki.cs" Link="TestPki.cs" />
     </ItemGroup>
 
+    <!-- The netstandard2.0 build has the public API of the others: the same tests pin it. -->
+    <ItemGroup>
+        <Compile Include="..\SpiceTest\PublicApiTest.cs" Link="PublicApiTest.cs" />
+        <None Include="..\SpiceTest\PublicApi.txt" Link="PublicApi.txt" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
     <!--
         The reason this project exists: it runs the netstandard2.0 build of the SDK, the one an
         application gets when it targets a framework the package has no specific build for.

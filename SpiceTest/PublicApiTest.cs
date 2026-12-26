@@ -28,12 +28,15 @@ using Spice.Query;
 namespace SpiceTest;
 
 /// <summary>
-/// Pins the parts of the public API that 1.0 decided on purpose. Package validation
-/// (<c>dotnet pack</c>) catches a member that is removed or changed; these catch one that is
-/// added back.
+/// Pins the public API. Package validation (<c>dotnet pack</c>) catches a member that is
+/// removed or changed since the last release; these catch one that is added, and they state the
+/// rules the API follows. <c>PublicApi.txt</c> lists every public type and member.
 /// </summary>
 public class PublicApiTest
 {
+    private const BindingFlags Declared =
+        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
     private static readonly string[] PublicTypes =
     {
         "Spice.Datasets.RefreshMode",
@@ -76,6 +79,128 @@ public class PublicApiTest
             .ToArray();
 
         Assert.That(exported, Is.EqualTo(PublicTypes));
+    }
+
+    /// <summary>
+    /// Anything added to the public API, or changed in it, shows up here as a difference from
+    /// <c>PublicApi.txt</c>. A change that is meant is made in that file too, and in the release
+    /// notes.
+    /// </summary>
+    [Test]
+    public void ThePublicApi_IsTheOneRecorded()
+    {
+        var recorded = File.ReadAllLines(Path.Combine(TestContext.CurrentContext.TestDirectory, "PublicApi.txt"))
+            .Where(line => !IsNetStandardBuild || !OnlyInTheNetBuilds.Contains(line.Trim()))
+            .ToArray();
+        var actual = typeof(SpiceClient).Assembly.GetExportedTypes()
+            .OrderBy(type => type.FullName, StringComparer.Ordinal)
+            .SelectMany(Describe)
+            .ToArray();
+
+        var actualFile = Path.Combine(TestContext.CurrentContext.WorkDirectory, "PublicApi.actual.txt");
+        File.WriteAllLines(actualFile, actual);
+
+        Assert.That(actual, Is.EqualTo(recorded), $"The public API is not the one in PublicApi.txt. What it is now was written to {actualFile}.");
+    }
+
+    // .NET Standard 2.0 has no DateOnly, TimeOnly or Half, so its build has no factory for them.
+    private static readonly string[] OnlyInTheNetBuilds =
+    {
+        "static Spice.Params.Param Date32(System.DateOnly date)",
+        "static Spice.Params.Param HalfFloat(System.Half value)",
+        "static Spice.Params.Param Time64(System.TimeOnly time, Apache.Arrow.Types.TimeUnit unit = 2)",
+    };
+
+    private static bool IsNetStandardBuild =>
+        typeof(SpiceClient).Assembly.GetCustomAttribute<System.Runtime.Versioning.TargetFrameworkAttribute>()!
+            .FrameworkName.StartsWith(".NETStandard", StringComparison.Ordinal);
+
+    private static IEnumerable<string> Describe(Type type)
+    {
+        var kind = type.IsEnum ? "enum"
+            : type.IsInterface ? "interface"
+            : type.IsValueType ? "struct"
+            : type.IsAbstract && type.IsSealed ? "static class"
+            : type.IsSealed ? "sealed class"
+            : type.IsAbstract ? "abstract class"
+            : "class";
+        var inherited = type.BaseType?.GetInterfaces() ?? Type.EmptyTypes;
+        var bases = new[] { type.BaseType }
+            .Where(parent => parent != null && parent != typeof(object) && parent != typeof(ValueType) && parent != typeof(Enum))
+            .Select(parent => Name(parent!))
+            .Concat(type.GetInterfaces().Except(inherited).Select(Name).OrderBy(name => name, StringComparer.Ordinal))
+            .ToArray();
+
+        yield return $"{kind} {type.FullName}{(bases.Length > 0 ? " : " + string.Join(", ", bases) : string.Empty)}";
+
+        var members = type.GetMembers(Declared)
+            .Select(Describe)
+            .Where(member => member != null)
+            .OrderBy(member => member, StringComparer.Ordinal);
+        foreach (var member in members)
+        {
+            yield return "    " + member;
+        }
+    }
+
+    private static string? Describe(MemberInfo member) => member switch
+    {
+        ConstructorInfo constructor when IsVisible(constructor) =>
+            $"{Access(constructor)}.ctor({Parameters(constructor)})",
+        MethodInfo { IsSpecialName: false } method when IsVisible(method) =>
+            $"{Access(method)}{Name(method.ReturnType)} {method.Name}{TypeParameters(method)}({Parameters(method)})",
+        PropertyInfo property when Accessors(property).Length > 0 =>
+            $"{Access(property.GetAccessors(true)[0])}{Name(property.PropertyType)} {property.Name} {{ {string.Join(" ", Accessors(property))} }}",
+        FieldInfo { IsSpecialName: false } field when field.DeclaringType!.IsEnum =>
+            $"{field.Name} = {Convert.ToInt64(field.GetRawConstantValue(), System.Globalization.CultureInfo.InvariantCulture)}",
+        FieldInfo { IsSpecialName: false } field when field.IsPublic || field.IsFamily || field.IsFamilyOrAssembly =>
+            $"{(field.IsLiteral ? "const " : field.IsStatic ? "static " : string.Empty)}{Name(field.FieldType)} {field.Name}",
+        EventInfo @event when IsVisible(@event.AddMethod!) => $"event {Name(@event.EventHandlerType!)} {@event.Name}",
+        _ => null,
+    };
+
+    private static bool IsVisible(MethodBase method) => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly;
+
+    private static string Access(MethodBase method) =>
+        (method.IsPublic ? string.Empty : "protected ") + (method.IsStatic ? "static " : string.Empty);
+
+    private static string[] Accessors(PropertyInfo property) => new[] { (property.GetMethod, "get;"), (property.SetMethod, "set;") }
+        .Where(accessor => accessor.Item1 != null && IsVisible(accessor.Item1))
+        .Select(accessor => accessor.Item2)
+        .ToArray();
+
+    private static string TypeParameters(MethodInfo method) =>
+        method.IsGenericMethodDefinition ? $"<{string.Join(", ", method.GetGenericArguments().Select(Name))}>" : string.Empty;
+
+    private static string Parameters(MethodBase method) => string.Join(", ", method.GetParameters().Select(parameter =>
+        (parameter.IsDefined(typeof(ParamArrayAttribute)) ? "params " : string.Empty)
+        + $"{Name(parameter.ParameterType)} {parameter.Name}"
+        + (parameter.HasDefaultValue ? $" = {parameter.RawDefaultValue ?? "default"}" : string.Empty)));
+
+    private static string Name(Type type)
+    {
+        if (type.IsArray)
+        {
+            return Name(type.GetElementType()!) + "[]";
+        }
+
+        if (Nullable.GetUnderlyingType(type) is { } underlying)
+        {
+            return Name(underlying) + "?";
+        }
+
+        if (type.IsGenericParameter)
+        {
+            return type.Name;
+        }
+
+        var name = type.Namespace == null ? type.Name : $"{type.Namespace}.{type.Name}";
+        if (!type.IsGenericType)
+        {
+            return name;
+        }
+
+        return $"{name.Substring(0, name.IndexOf('`'))}<{string.Join(", ", type.GetGenericArguments().Select(Name))}>";
     }
 
     /// <summary>
@@ -122,16 +247,17 @@ public class PublicApiTest
     }
 
     /// <summary>
-    /// A public method named <c>...Async</c> without a token cannot be cancelled by its caller.
-    /// The <c>params</c> overloads are the exception: a token cannot follow a <c>params</c>
-    /// array, so each has a sibling that takes the parameters as a collection and a token.
+    /// A public method that returns a task without taking a token cannot be cancelled by its
+    /// caller. The <c>params</c> overloads are the exception: a token cannot follow a
+    /// <c>params</c> array, so each has a sibling that takes the parameters as a collection and
+    /// a token.
     /// </summary>
     [Test]
     public void EveryAsyncMethod_TakesACancellationToken()
     {
-        var withoutToken = new[] { typeof(SpiceClient), typeof(AsyncQuery) }
-            .SelectMany(type => type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
-            .Where(method => method.Name.EndsWith("Async", StringComparison.Ordinal))
+        var withoutToken = typeof(SpiceClient).Assembly.GetExportedTypes()
+            .SelectMany(type => type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly))
+            .Where(method => method.Name.EndsWith("Async", StringComparison.Ordinal) || IsAwaitable(method.ReturnType))
             .Where(method => method.GetParameters().LastOrDefault()?.ParameterType != typeof(CancellationToken))
             .Select(method => $"{method.DeclaringType!.Name}.{method.Name}({string.Join(", ", method.GetParameters().Select(p => p.ParameterType.Name))})")
             .OrderBy(name => name, StringComparer.Ordinal)
@@ -139,4 +265,26 @@ public class PublicApiTest
 
         Assert.That(withoutToken, Is.EqualTo(ParamsOverloads));
     }
+
+    private static bool IsAwaitable(Type type) =>
+        typeof(Task).IsAssignableFrom(type)
+        || type == typeof(ValueTask)
+        || (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(ValueTask<>));
+
+    /// <summary>
+    /// A class of the SDK is not a base class: none has a member meant to be overridden. The
+    /// exception type is the one left open, as exception types are.
+    /// </summary>
+    [Test]
+    public void EveryClass_IsSealed_ExceptTheException()
+    {
+        var open = typeof(SpiceClient).Assembly.GetExportedTypes()
+            .Where(type => type.IsClass && !type.IsSealed)
+            .Select(type => type.FullName)
+            .ToArray();
+
+        Assert.That(open, Is.EqualTo(OpenClasses));
+    }
+
+    private static readonly string[] OpenClasses = { "Spice.Errors.SpiceException" };
 }

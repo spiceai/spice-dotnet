@@ -30,4 +30,9 @@
       <ProjectReference Include="..\Spice\Spice.csproj" />
     </ItemGroup>
 
+    <!-- The public API that PublicApiTest compares the built assembly with. -->
+    <ItemGroup>
+      <None Include="PublicApi.txt" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
 </Project>
