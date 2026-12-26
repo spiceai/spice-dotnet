@@ -231,6 +231,19 @@ public class NetStandardBuildTest
         Assert.Throws<NotSupportedException>(() => builder.Build());
     }
 
+    // A path that names no file is rejected where it is given, before Build() has the chance
+    // to refuse the setting as one this build cannot apply.
+    [Test]
+    public void ACertificatePathThatIsNull_IsRejectedByTheBuilder()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => new SpiceClientBuilder().WithTlsRootCertificate(null!), Throws.ArgumentNullException);
+            Assert.That(() => new SpiceClientBuilder().WithTlsClientCertificate(null!, null!), Throws.ArgumentNullException);
+            Assert.That(() => new SpiceClientBuilder().WithTlsRootCertificate(" "), Throws.ArgumentException);
+        });
+    }
+
     [Test]
     public async Task EachBuild_ReturnsAClientOfItsOwn()
     {

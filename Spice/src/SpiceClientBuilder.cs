@@ -204,8 +204,17 @@ public sealed class SpiceClientBuilder
     /// <param name="certFile">Path to the client certificate PEM file.</param>
     /// <param name="keyFile">Path to the client private key PEM file.</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
+    /// <exception cref="System.ArgumentNullException">Thrown when certFile or keyFile is null.</exception>
+    /// <exception cref="System.ArgumentException">Thrown when certFile or keyFile is empty or whitespace.</exception>
     public SpiceClientBuilder WithTlsClientCertificate(string certFile, string keyFile)
     {
+#if NET8_0_OR_GREATER
+        ArgumentException.ThrowIfNullOrWhiteSpace(certFile);
+        ArgumentException.ThrowIfNullOrWhiteSpace(keyFile);
+#else
+        ThrowHelper.ThrowIfNullOrWhiteSpace(certFile, nameof(certFile));
+        ThrowHelper.ThrowIfNullOrWhiteSpace(keyFile, nameof(keyFile));
+#endif
         _spiceClient.TlsClientCertFile = certFile;
         _spiceClient.TlsClientKeyFile = keyFile;
         _spiceClient.UseTls = true;
@@ -224,8 +233,15 @@ public sealed class SpiceClientBuilder
     /// </remarks>
     /// <param name="caFile">Path to the CA certificate PEM file.</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
+    /// <exception cref="System.ArgumentNullException">Thrown when caFile is null.</exception>
+    /// <exception cref="System.ArgumentException">Thrown when caFile is empty or whitespace.</exception>
     public SpiceClientBuilder WithTlsRootCertificate(string caFile)
     {
+#if NET8_0_OR_GREATER
+        ArgumentException.ThrowIfNullOrWhiteSpace(caFile);
+#else
+        ThrowHelper.ThrowIfNullOrWhiteSpace(caFile, nameof(caFile));
+#endif
         _spiceClient.TlsRootCertFile = caFile;
         _spiceClient.UseTls = true;
         return this;
