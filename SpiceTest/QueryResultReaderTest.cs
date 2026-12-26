@@ -205,6 +205,60 @@ public class QueryResultReaderTest
         }
     }
 
+    // A reader can be disposed by the code that reads it and, at the same moment, by whatever
+    // gives up on it: a timeout, a cancellation callback, a shutdown. It ends once all the same.
+    // The threads spin until they are released together, so that their calls overlap.
+    [Test]
+    public async Task DisposedFromSeveralThreadsAtOnce_ClosesThePreparedStatementOnce()
+    {
+        const int Rounds = 100;
+        const int Threads = 4;
+
+        var state = new ServerState { Result = ResultKind.Fixed };
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        for (var round = 0; round < Rounds; round++)
+        {
+            var reader = await client.SqlWithParamsAsync("SELECT $1", 1L);
+            var waiting = 0;
+            var release = false;
+            var threads = Enumerable.Range(0, Threads)
+                .Select(_ => new Thread(() =>
+                {
+                    Interlocked.Increment(ref waiting);
+                    while (!Volatile.Read(ref release))
+                    {
+                        Thread.SpinWait(1);
+                    }
+
+                    reader.Dispose();
+                }))
+                .ToArray();
+
+            foreach (var thread in threads)
+            {
+                thread.Start();
+            }
+
+            while (Volatile.Read(ref waiting) < Threads)
+            {
+                Thread.SpinWait(1);
+            }
+
+            Volatile.Write(ref release, true);
+            foreach (var thread in threads)
+            {
+                thread.Join();
+            }
+        }
+
+        await WaitForAsync(() => state.ClosedHandles.Count >= Rounds);
+        await Task.Delay(500);
+
+        Assert.That(state.ClosedHandles, Has.Count.EqualTo(Rounds), "one close for each statement");
+    }
+
     // A batch that was read belongs to the caller, whichever method produced the reader. For a
     // result that was fetched whole, the reader releases what the caller did not take.
     [Test]

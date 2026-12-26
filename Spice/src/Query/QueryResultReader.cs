@@ -55,7 +55,7 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
     private readonly CancellationTokenSource? _callCancellation;
     private readonly Action? _onDispose;
     private readonly Queue<RecordBatch>? _fetched;
-    private bool _disposed;
+    private int _disposed;
 
     /// <param name="call">The call that streams the result</param>
     /// <param name="callCancellation">The source of the token the call was started with</param>
@@ -96,9 +96,9 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
     public async ValueTask<RecordBatch?> ReadNextRecordBatchAsync(CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 #else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(GetType().FullName);
 #endif
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -160,8 +160,7 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
     /// </summary>
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
         while (_fetched?.Count > 0)
         {
