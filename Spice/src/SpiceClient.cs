@@ -121,7 +121,8 @@ public sealed class SpiceClient : IDisposable
     private SpiceHttpClient? HttpClient { get; set; }
 
     // Why this client makes no Flight calls, or no HTTP calls: set by Init() in place of the
-    // transport when TLS is asked for and that transport's address is a default without TLS.
+    // transport when that transport's address is a default without TLS, and TLS is asked for or
+    // the other address was passed with a scheme that has TLS.
     private string? _flightRefusal;
     private string? _httpRefusal;
 
@@ -184,6 +185,13 @@ public sealed class SpiceClient : IDisposable
                 "Use https://, or remove the TLS settings.");
         }
 
+        // An address with TLS says what the caller expects of the connection. The other address,
+        // when the caller did not pass it, is the local default without TLS, and a call to it
+        // would go out in plaintext, with the API key if there is one: those calls are refused
+        // too. An address without TLS that the caller did pass is a choice, and is used.
+        var flightDefaultBesideTls = flightHasNoTls && !FlightAddressSetByCaller && !httpHasNoTls;
+        var httpDefaultBesideTls = httpHasNoTls && !HttpAddressSetByCaller && !flightHasNoTls;
+
         // The transports are set together, and only once both exist: a client that Build()
         // returns has both, made from the same settings, and one that fails to build has neither.
         SpiceFlightClient? flightClient = null;
@@ -198,6 +206,12 @@ public sealed class SpiceClient : IDisposable
                     $"TLS is asked for, but no Flight address was set, and the default '{FlightAddress}' does not use TLS. " +
                     "Pass a grpc+tls:// or https:// address to WithFlightAddress, or remove the TLS settings.";
             }
+            else if (flightDefaultBesideTls)
+            {
+                flightRefusal =
+                    $"The HTTP address '{HttpAddress}' uses TLS, but no Flight address was set, and the default '{FlightAddress}' does not use TLS. " +
+                    "Pass a grpc+tls:// or https:// address to WithFlightAddress, or pass an address without TLS to make Flight calls without it.";
+            }
             else
             {
                 flightClient = new SpiceFlightClient(flightAddress, MaxRetries, AppId, ApiKey, UserAgent, useTls, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile, bearerAuth);
@@ -211,6 +225,12 @@ public sealed class SpiceClient : IDisposable
                 httpRefusal =
                     $"TLS is asked for, but no HTTP address was set, and the default '{HttpAddress}' does not use TLS. " +
                     "Pass an https:// address to WithHttpAddress, or remove the TLS settings.";
+            }
+            else if (httpDefaultBesideTls)
+            {
+                httpRefusal =
+                    $"The Flight address '{FlightAddress}' uses TLS, but no HTTP address was set, and the default '{HttpAddress}' does not use TLS. " +
+                    "Pass an https:// address to WithHttpAddress, or pass an address without TLS to make HTTP calls without it.";
             }
             else
             {

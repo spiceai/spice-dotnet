@@ -247,6 +247,21 @@ public class NetStandardBuildTest
         Assert.That(state.Calls.Count(call => call.Rpc == DoGetRpc), Is.EqualTo(1));
     }
 
+    // The HTTP address was not set, and its default has no TLS: with a Flight address that has
+    // TLS, a call to it is refused instead of carrying the key in plaintext.
+    [Test]
+    public void AFlightAddressWithTls_AndNoHttpAddress_RefusesHttpCalls()
+    {
+        using var client = new SpiceClientBuilder()
+            .WithFlightAddress("grpc+tls://127.0.0.1:50051")
+            .WithApiKey("plain-key")
+            .Build();
+
+        var thrown = Assert.ThrowsAsync<InvalidOperationException>(async () => await client.IsSpiceReadyAsync());
+
+        Assert.That(thrown!.Message, Does.Contain("WithHttpAddress"));
+    }
+
     [Test]
     public async Task OverTls_AServerWithAPrivateRootIsNotTrusted()
     {

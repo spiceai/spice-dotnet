@@ -182,6 +182,9 @@ public sealed class SpiceClientBuilder
     /// scheme has no TLS, instead of connecting without it. An address that is not set stays at its
     /// local default, which has no TLS: the client is built, and the calls that would use that
     /// address throw <see cref="InvalidOperationException"/>. Set both addresses when both are used.
+    /// The same holds without a TLS setting when one address is passed with a scheme that has TLS
+    /// and the other is not set: the calls that would go to the default address throw. Pass the
+    /// other address too, with or without TLS.
     /// </remarks>
     /// <param name="useTls">Whether to use TLS (true) or plaintext (false)</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
