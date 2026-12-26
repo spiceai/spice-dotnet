@@ -415,7 +415,10 @@ internal class SpiceFlightClient : IDisposable
             {
                 if (parameters != null)
                 {
-                    handle = await BindParametersAsync(handle, parameters, attemptToken).ConfigureAwait(false);
+                    // The runtime may answer the bind with a new handle, and the bind may still
+                    // fail after that: the handle to close is the last one it answered with.
+                    await BindParametersAsync(handle, parameters, updated => handle = updated, attemptToken)
+                        .ConfigureAwait(false);
                 }
 
                 var descriptor = FlightDescriptor.CreateCommandDescriptor(FlightSqlMessages.PreparedStatementQuery(handle));
@@ -519,10 +522,19 @@ internal class SpiceFlightClient : IDisposable
         using var call = _flightClient.DoAction(action, new Metadata(), null, cancellationToken);
 
         ByteString? handle = null;
-        while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
+        try
         {
-            var body = call.ResponseStream.Current.Body;
-            handle ??= ReadFlightSql(() => FlightSqlMessages.ReadCreatePreparedStatementResult(body));
+            while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
+            {
+                var body = call.ResponseStream.Current.Body;
+                handle ??= ReadFlightSql(() => FlightSqlMessages.ReadCreatePreparedStatementResult(body));
+            }
+        }
+        catch when (handle != null)
+        {
+            // The runtime answered with the statement before the call failed or was cancelled.
+            ClosePreparedStatementInBackground(handle);
+            throw;
         }
 
         return handle ?? throw new SpiceException(SpiceStatus.Internal, "The runtime returned no prepared statement.");
@@ -546,11 +558,12 @@ internal class SpiceFlightClient : IDisposable
     }
 
     /// <summary>
-    /// Binds one row of parameter values. Returns the handle to use from here on: a server may
-    /// answer the DoPut with a new one, and the old one is then no longer valid.
+    /// Binds one row of parameter values. A server may answer the DoPut with a new handle, and
+    /// the old one is then no longer valid: <paramref name="onNewHandle"/> is given the handle
+    /// to use from here on, as soon as it arrives.
     /// </summary>
-    private async Task<ByteString> BindParametersAsync(
-        ByteString handle, RecordBatch parameters, CancellationToken cancellationToken)
+    private async Task BindParametersAsync(
+        ByteString handle, RecordBatch parameters, Action<ByteString> onNewHandle, CancellationToken cancellationToken)
     {
         var descriptor = FlightDescriptor.CreateCommandDescriptor(FlightSqlMessages.PreparedStatementQuery(handle));
         using var call = _flightClient.StartPut(descriptor, new Metadata(), null, cancellationToken);
@@ -571,18 +584,15 @@ internal class SpiceFlightClient : IDisposable
             throw;
         }
 
-        var current = handle;
         while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
         {
             var metadata = call.ResponseStream.Current.ApplicationMetadata;
             var updated = ReadFlightSql(() => FlightSqlMessages.ReadDoPutPreparedStatementResult(metadata));
             if (updated != null)
             {
-                current = updated;
+                onNewHandle(updated);
             }
         }
-
-        return current;
     }
 
     /// <summary>

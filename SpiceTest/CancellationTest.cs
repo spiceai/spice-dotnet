@@ -438,6 +438,38 @@ public class CancellationTest
     }
 
     /// <summary>
+    /// The runtime has answered a call and has not ended it yet. The statement exists by then,
+    /// so a cancellation closes it: under the new handle, when the bind answered with one.
+    /// </summary>
+    [TestCase(CreatePreparedStatementAnswered, false, FirstHandle)]
+    [TestCase(DoPutAnswered, true, UpdatedHandle)]
+    public async Task SqlWithParamsAsync_CancelledAfterACallWasAnswered_ClosesTheStatement(
+        string point, bool newHandle, string expectedClose)
+    {
+        var state = new ServerState { ReturnUpdatedHandle = newHandle };
+        state.Holds[point] = true;
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+        using var cts = new CancellationTokenSource();
+
+        var pending = client.SqlWithParamsAsync("SELECT $1", new object?[] { 1L }, cts.Token);
+        await WaitForAsync(() => state.Answered.Contains(point));
+        // The answer is on its way to the client, and nothing shows when the client has read it.
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        Assert.That(pending.IsCompleted, Is.False, "the call is held");
+        cts.Cancel();
+
+        var thrown = Assert.CatchAsync<OperationCanceledException>(async () => await pending.WaitAsync(Timeout));
+        await WaitForAsync(() => state.CancelledCalls.Contains(point) && !state.ClosedHandles.IsEmpty);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.CancellationToken, Is.EqualTo(cts.Token));
+            Assert.That(state.ClosedHandles, Is.EqualTo(new[] { expectedClose }));
+        });
+    }
+
+    /// <summary>
     /// Without the token the client would wait out every retry: 1.5 s, then 3 s, then 4.5 s.
     /// </summary>
     [Test]

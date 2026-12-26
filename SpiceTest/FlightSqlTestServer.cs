@@ -56,6 +56,11 @@ internal static class FlightSqlTestServer
     internal const string DoGetRpc = "DoGet";
     internal const string HandshakeRpc = "Handshake";
 
+    // Points in a call at which it has sent its answer and is not over yet. A test names one in
+    // ServerState.Failures or ServerState.Holds to fail the call there, or to keep it open.
+    internal const string CreatePreparedStatementAnswered = "DoAction:CreatePreparedStatement:answered";
+    internal const string DoPutAnswered = "DoPut:answered";
+
     /// <summary>The session token the server hands out when a client signs in.</summary>
     internal const string SessionToken = "Bearer session-token";
 
@@ -94,6 +99,9 @@ internal static class FlightSqlTestServer
 
         /// <summary>The held calls that the client cancelled.</summary>
         public ConcurrentQueue<string> CancelledCalls { get; } = new();
+
+        /// <summary>The points after an answer that a call has reached.</summary>
+        public ConcurrentQueue<string> Answered { get; } = new();
 
         /// <summary>Send one batch of the result, then fail the stream with this status.</summary>
         public Status? FailAfterFirstBatch { get; init; }
@@ -273,6 +281,18 @@ internal static class FlightSqlTestServer
             }
         }
 
+        /// <summary>The call has sent its answer: fails it now, or keeps it open, if the test asked for that.</summary>
+        private async Task AfterAnswerAsync(string point, ServerCallContext context)
+        {
+            _state.Answered.Enqueue(point);
+            if (_state.Failures.TryGetValue(point, out var failure))
+            {
+                throw new RpcException(failure);
+            }
+
+            await HoldAsync(point, context).ConfigureAwait(false);
+        }
+
         private static ByteString HandleMessage(string handle)
         {
             // A message whose only field is `bytes prepared_statement_handle = 1`.
@@ -366,6 +386,7 @@ internal static class FlightSqlTestServer
                         Value = HandleMessage(FirstHandle),
                     };
                     await responseStream.WriteAsync(new FlightResult(result.ToByteString())).ConfigureAwait(false);
+                    await AfterAnswerAsync(CreatePreparedStatementAnswered, context).ConfigureAwait(false);
                     break;
                 case "ClosePreparedStatement":
                     _state.ClosedHandles.Enqueue(ReadHandle(request.Body, "ActionClosePreparedStatementRequest"));
@@ -406,6 +427,7 @@ internal static class FlightSqlTestServer
             if (_state.ReturnUpdatedHandle)
             {
                 await responseStream.WriteAsync(new FlightPutResult(HandleMessage(UpdatedHandle))).ConfigureAwait(false);
+                await AfterAnswerAsync(DoPutAnswered, context).ConfigureAwait(false);
             }
         }
 

@@ -146,6 +146,40 @@ public class ErrorContractTest
         Assert.That(state.ClosedHandles, Has.Count.EqualTo(1));
     }
 
+    // The runtime has answered with the statement, and the call fails before it is over. The
+    // statement exists on the runtime by then, so it is closed.
+    [Test]
+    public async Task SqlWithParamsAsync_WhenCreatingTheStatementFailsAfterItsAnswer_ClosesTheStatement()
+    {
+        var state = new ServerState();
+        state.Failures[CreatePreparedStatementAnswered] = new Status(StatusCode.Unavailable, "connection lost");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 1L));
+
+        AssertCarries(thrown, SpiceStatus.Unavailable, StatusCode.Unavailable, "connection lost");
+        await WaitForAsync(() => !state.ClosedHandles.IsEmpty);
+        Assert.That(state.ClosedHandles, Is.EqualTo(new[] { FirstHandle }));
+    }
+
+    // A runtime may answer the bind with a new handle, and the first one is then no longer
+    // valid. A bind that fails after that answer closes the statement under the new handle.
+    [Test]
+    public async Task SqlWithParamsAsync_WhenTheBindFailsAfterANewHandle_ClosesTheStatementUnderTheNewHandle()
+    {
+        var state = new ServerState { ReturnUpdatedHandle = true };
+        state.Failures[DoPutAnswered] = new Status(StatusCode.Unavailable, "connection lost");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 1L));
+
+        AssertCarries(thrown, SpiceStatus.Unavailable, StatusCode.Unavailable, "connection lost");
+        await WaitForAsync(() => !state.ClosedHandles.IsEmpty);
+        Assert.That(state.ClosedHandles, Is.EqualTo(new[] { UpdatedHandle }));
+    }
+
     [Test]
     public async Task SqlAsync_WhenTheStreamBreaksWhileItIsRead_ThrowsFromTheRead()
     {
