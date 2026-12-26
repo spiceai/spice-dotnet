@@ -100,11 +100,11 @@ var data = await client.SqlWithParamsAsync(
 
 // Supported Param types:
 // - Integers: Param.Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64
-// - Floating point: Param.Float, Double
+// - Floating point: Param.Float, Double, HalfFloat
 // - Text/Binary: Param.String, LargeString, Binary, LargeBinary, FixedSizeBinary
 // - Boolean: Param.Boolean
 // - Date/Time: Param.Date32, Date64, Time32, Time64, Timestamp
-// - Duration: Param.DurationSeconds, DurationMilliseconds, DurationMicroseconds, DurationNanoseconds
+// - Duration: Param.Duration (a TimeSpan or a count of microseconds, sent as Int64 microseconds)
 // - Interval: Param.MonthInterval, DayTimeInterval, MonthDayNanoInterval
 // - Decimal: Param.Decimal128, Decimal256
 // - Null: Param.Null
