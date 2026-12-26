@@ -280,6 +280,96 @@ public class QueryResultReaderTest
 
     private static readonly bool[] OnlyTheFirstIsLeft = { false, true, true };
 
+    // A fetched result is read from memory, and its reader can be disposed by one thread while
+    // another reads it. Each batch is then handed out or released, never both.
+    [Test]
+    public void AFetchedResult_ReadAndDisposedAtOnce_HandsOutOrReleasesEachBatch()
+    {
+        const int Rounds = 2000;
+        const int Batches = 256;
+        var schema = new Schema.Builder().Build();
+        var broken = new List<string>();
+
+        for (var round = 0; round < Rounds && broken.Count == 0; round++)
+        {
+            var batches = Enumerable.Range(0, Batches).Select(_ => new TrackedBatch(schema)).ToArray();
+            var reader = new QueryResultReader(schema, batches);
+            var read = new List<RecordBatch>();
+            Exception? failure = null;
+            var waiting = 0;
+            var release = false;
+            var head = round % 200;
+
+            void Run(Action body)
+            {
+                Interlocked.Increment(ref waiting);
+                while (!Volatile.Read(ref release))
+                {
+                    Thread.SpinWait(1);
+                }
+
+                try
+                {
+                    body();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                }
+            }
+
+            var reading = new Thread(() => Run(() =>
+            {
+                while (reader.ReadNextRecordBatchAsync().AsTask().GetAwaiter().GetResult() is { } batch)
+                {
+                    read.Add(batch);
+                }
+            }));
+            var disposing = new Thread(() => Run(() =>
+            {
+                Thread.SpinWait(head);
+                reader.Dispose();
+            }));
+
+            reading.Start();
+            disposing.Start();
+            while (Volatile.Read(ref waiting) < 2)
+            {
+                Thread.SpinWait(1);
+            }
+
+            Volatile.Write(ref release, true);
+            reading.Join();
+            disposing.Join();
+
+            if (failure != null)
+            {
+                broken.Add($"round {round}: {failure.GetType().Name}: {failure.Message}");
+            }
+
+            var handedOut = new HashSet<RecordBatch>(read);
+            if (handedOut.Count != read.Count)
+            {
+                broken.Add($"round {round}: a batch was handed out twice");
+            }
+
+            foreach (var batch in batches)
+            {
+                var expected = handedOut.Contains(batch) ? 0 : 1;
+                if (batch.Disposals != expected)
+                {
+                    broken.Add($"round {round}: a batch that was {(expected == 0 ? "handed out" : "not handed out")} was released {batch.Disposals} time(s)");
+                    break;
+                }
+            }
+        }
+
+        Assert.That(broken, Is.Empty);
+    }
+
     private sealed class TrackedBatch : RecordBatch
     {
         public TrackedBatch(Schema schema)
@@ -287,11 +377,19 @@ public class QueryResultReaderTest
         {
         }
 
-        public bool Disposed { get; private set; }
+        private int _disposals;
+
+        public int Disposals => Volatile.Read(ref _disposals);
+
+        public bool Disposed => Disposals > 0;
 
         protected override void Dispose(bool disposing)
         {
-            Disposed = true;
+            if (disposing)
+            {
+                Interlocked.Increment(ref _disposals);
+            }
+
             base.Dispose(disposing);
         }
     }

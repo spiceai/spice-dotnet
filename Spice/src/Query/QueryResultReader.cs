@@ -95,16 +95,18 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
     /// <exception cref="System.ObjectDisposedException">Thrown when the stream has been disposed</exception>
     public async ValueTask<RecordBatch?> ReadNextRecordBatchAsync(CancellationToken cancellationToken = default)
     {
-#if NET8_0_OR_GREATER
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-#else
-        if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(GetType().FullName);
-#endif
+        ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (_call == null)
+        if (_fetched != null)
         {
-            return _fetched!.Count > 0 ? _fetched.Dequeue() : null;
+            // Dispose releases what is left under the same lock, so a batch is handed out or
+            // released, never both.
+            lock (_fetched)
+            {
+                ThrowIfDisposed();
+                return _fetched.Count > 0 ? _fetched.Dequeue() : null;
+            }
         }
 
         // The Flight reader does not watch the token while it waits for the next batch, so a
@@ -112,7 +114,7 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
         using var registration = cancellationToken.Register(CancelCall, _callCancellation);
         try
         {
-            return await _call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false)
+            return await _call!.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false)
                 ? _call.ResponseStream.Current
                 : null;
         }
@@ -122,6 +124,15 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
             // Report the caller's token, not the one the call was started with.
             throw new OperationCanceledException(ex.Message, ex.InnerException, cancellationToken);
         }
+    }
+
+    private void ThrowIfDisposed()
+    {
+#if NET8_0_OR_GREATER
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+#else
+        if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(GetType().FullName);
+#endif
     }
 
     /// <summary>
@@ -162,9 +173,15 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
-        while (_fetched?.Count > 0)
+        if (_fetched != null)
         {
-            _fetched.Dequeue().Dispose();
+            lock (_fetched)
+            {
+                while (_fetched.Count > 0)
+                {
+                    _fetched.Dequeue().Dispose();
+                }
+            }
         }
 
         _call?.Dispose();
