@@ -146,6 +146,40 @@ public class ErrorContractTest
         Assert.That(state.ClosedHandles, Has.Count.EqualTo(1));
     }
 
+    // The runtime has answered with the statement, and the call fails before it is over. The
+    // statement exists on the runtime by then, so it is closed.
+    [Test]
+    public async Task SqlWithParamsAsync_WhenCreatingTheStatementFailsAfterItsAnswer_ClosesTheStatement()
+    {
+        var state = new ServerState();
+        state.Failures[CreatePreparedStatementAnswered] = new Status(StatusCode.Unavailable, "connection lost");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 1L));
+
+        AssertCarries(thrown, SpiceStatus.Unavailable, StatusCode.Unavailable, "connection lost");
+        await WaitForAsync(() => !state.ClosedHandles.IsEmpty);
+        Assert.That(state.ClosedHandles, Is.EqualTo(new[] { FirstHandle }));
+    }
+
+    // A runtime may answer the bind with a new handle, and the first one is then no longer
+    // valid. A bind that fails after that answer closes the statement under the new handle.
+    [Test]
+    public async Task SqlWithParamsAsync_WhenTheBindFailsAfterANewHandle_ClosesTheStatementUnderTheNewHandle()
+    {
+        var state = new ServerState { ReturnUpdatedHandle = true };
+        state.Failures[DoPutAnswered] = new Status(StatusCode.Unavailable, "connection lost");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 1L));
+
+        AssertCarries(thrown, SpiceStatus.Unavailable, StatusCode.Unavailable, "connection lost");
+        await WaitForAsync(() => !state.ClosedHandles.IsEmpty);
+        Assert.That(state.ClosedHandles, Is.EqualTo(new[] { UpdatedHandle }));
+    }
+
     [Test]
     public async Task SqlAsync_WhenTheStreamBreaksWhileItIsRead_ThrowsFromTheRead()
     {
@@ -596,6 +630,28 @@ public class ErrorContractTest
             Assert.That(state.Calls.Count(c => c.Rpc == DoGetRpc), Is.Zero);
         });
     }
+
+    // A repeat starts again from creating the statement: the statement and the values of
+    // its parameters go to the runtime once more.
+    [Test]
+    public async Task ARepeatedStep_SendsTheStatementAndItsParametersAgain()
+    {
+        var state = new ServerState();
+        state.Failures[GetFlightInfoRpc] = new Status(StatusCode.Unavailable, "try again");
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app, maxRetries: 1);
+
+        Assert.ThrowsAsync<SpiceException>(async () => await client.SqlWithParamsAsync("SELECT $1", 1L));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(state.Queries, Is.EqualTo(TheStatementTwice));
+            Assert.That(state.Calls.Count(c => c.Rpc == CreatePreparedStatement), Is.EqualTo(2));
+            Assert.That(state.Calls.Count(c => c.Rpc == DoPutRpc), Is.EqualTo(2));
+        });
+    }
+
+    private static readonly string[] TheStatementTwice = { "SELECT $1", "SELECT $1" };
 
     [Test]
     public async Task ARejectedQuery_IsNotRetried()

@@ -30,25 +30,13 @@ namespace Spice.Http;
 /// <summary>
 /// Interface for HTTP operations against Spice runtime.
 /// </summary>
-public interface ISpiceHttpClient : IDisposable
+internal interface ISpiceHttpClient : IDisposable
 {
-    /// <summary>
-    /// Runs the query against the HTTP endpoint (for future use).
-    /// </summary>
-    /// <param name="sql">SQL to be executed against Spice</param>
-    /// <returns>A task representing asynchronous operation</returns>
-    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
-    /// <exception cref="Spice.Errors.SpiceException">
-    /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
-    /// answers with an error or with something the SDK cannot read.
-    /// <see cref="Spice.Errors.SpiceException.Status"/> says why
-    /// </exception>
-    Task<string> QueryAsync(string sql);
-
     /// <summary>
     /// Refreshes a dataset in the Spice runtime.
     /// </summary>
     /// <param name="datasetName">The name of the dataset to refresh</param>
+    /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
     /// <exception cref="Spice.Errors.SpiceException">
@@ -56,7 +44,8 @@ public interface ISpiceHttpClient : IDisposable
     /// answers with an error or with something the SDK cannot read.
     /// <see cref="Spice.Errors.SpiceException.Status"/> says why
     /// </exception>
-    Task RefreshDatasetAsync(string datasetName);
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    Task RefreshDatasetAsync(string datasetName, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Refreshes a dataset in the Spice runtime, overriding the dataset's configured
@@ -64,6 +53,7 @@ public interface ISpiceHttpClient : IDisposable
     /// </summary>
     /// <param name="datasetName">The name of the dataset to refresh</param>
     /// <param name="options">Overrides for this refresh, or null to use the dataset configuration</param>
+    /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
     /// <exception cref="Spice.Errors.SpiceException">
@@ -71,7 +61,8 @@ public interface ISpiceHttpClient : IDisposable
     /// answers with an error or with something the SDK cannot read.
     /// <see cref="Spice.Errors.SpiceException.Status"/> says why
     /// </exception>
-    Task RefreshDatasetAsync(string datasetName, RefreshOptions? options);
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    Task RefreshDatasetAsync(string datasetName, RefreshOptions? options, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Checks whether the Spice runtime is healthy by calling the <c>/health</c> endpoint.

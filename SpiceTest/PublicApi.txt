@@ -1,0 +1,191 @@
+enum Spice.Datasets.RefreshMode
+    Append = 1
+    Full = 0
+sealed class Spice.Datasets.RefreshOptions
+    .ctor()
+    Spice.Datasets.RefreshMode? RefreshMode { get; set; }
+    Spice.Datasets.RefreshOptions WithMaxJitter(System.TimeSpan maxJitter)
+    Spice.Datasets.RefreshOptions WithRefreshMode(Spice.Datasets.RefreshMode refreshMode)
+    Spice.Datasets.RefreshOptions WithRefreshSql(System.String refreshSql)
+    System.String RefreshSql { get; set; }
+    System.TimeSpan? MaxJitter { get; set; }
+class Spice.Errors.SpiceException : System.Exception
+    .ctor(Spice.Errors.SpiceStatus status, System.String message)
+    .ctor(Spice.Errors.SpiceStatus status, System.String message, System.Exception innerException)
+    Spice.Errors.SpiceStatus Status { get; }
+enum Spice.Errors.SpiceStatus
+    Aborted = 10
+    AlreadyExists = 6
+    Cancelled = 2
+    DataLoss = 15
+    DeadlineExceeded = 4
+    FailedPrecondition = 9
+    FailedToAuthenticate = 0
+    Internal = 13
+    InvalidArgument = 3
+    NotFound = 5
+    OutOfRange = 11
+    PermissionDenied = 7
+    ResourceExhausted = 8
+    Unavailable = 14
+    Unimplemented = 12
+    Unknown = 1
+sealed class Spice.Nsql.NsqlField
+    .ctor()
+    System.Boolean Nullable { get; set; }
+    System.String Name { get; set; }
+    System.Text.Json.JsonElement DataType { get; set; }
+sealed class Spice.Nsql.NsqlRequest
+    .ctor(System.String query)
+    System.Boolean SampleDataEnabled { get; set; }
+    System.Collections.Generic.IReadOnlyList<System.String> Datasets { get; set; }
+    System.String Model { get; set; }
+    System.String PromptCacheKey { get; set; }
+    System.String Query { get; set; }
+sealed class Spice.Nsql.NsqlResponse
+    .ctor()
+    Spice.Nsql.NsqlSchema Schema { get; set; }
+    System.Collections.Generic.IReadOnlyList<System.Collections.Generic.IReadOnlyDictionary<System.String, System.Text.Json.JsonElement>> Data { get; set; }
+    System.Int32 RowCount { get; set; }
+    System.String Sql { get; set; }
+sealed class Spice.Nsql.NsqlSchema
+    .ctor()
+    System.Collections.Generic.IReadOnlyList<Spice.Nsql.NsqlField> Fields { get; set; }
+sealed class Spice.Params.Param
+    .ctor(System.Object value, Apache.Arrow.Types.IArrowType type = default)
+    Apache.Arrow.Types.IArrowType Type { get; }
+    System.Boolean HasExplicitType { get; }
+    System.Object Value { get; }
+    static Spice.Params.Param Binary(System.Byte[] value)
+    static Spice.Params.Param Boolean(System.Boolean value)
+    static Spice.Params.Param Date32(System.DateOnly date)
+    static Spice.Params.Param Date32(System.DateTime date)
+    static Spice.Params.Param Date32(System.Int32 daysSinceEpoch)
+    static Spice.Params.Param Date64(System.DateTime date)
+    static Spice.Params.Param Date64(System.Int64 millisecondsSinceEpoch)
+    static Spice.Params.Param DayTimeInterval(System.Int32 days, System.Int32 milliseconds)
+    static Spice.Params.Param Decimal128(System.Decimal value, System.Int32 precision = 38, System.Int32 scale = 10)
+    static Spice.Params.Param Decimal256(System.Decimal value, System.Int32 precision = 76, System.Int32 scale = 10)
+    static Spice.Params.Param Double(System.Double value)
+    static Spice.Params.Param Duration(System.Int64 valueMicroseconds)
+    static Spice.Params.Param Duration(System.TimeSpan timeSpan)
+    static Spice.Params.Param FixedSizeBinary(System.Byte[] value, System.Int32 byteWidth)
+    static Spice.Params.Param Float(System.Single value)
+    static Spice.Params.Param From(System.Object value)
+    static Spice.Params.Param HalfFloat(System.Half value)
+    static Spice.Params.Param Int16(System.Int16 value)
+    static Spice.Params.Param Int32(System.Int32 value)
+    static Spice.Params.Param Int64(System.Int64 value)
+    static Spice.Params.Param Int8(System.SByte value)
+    static Spice.Params.Param LargeBinary(System.Byte[] value)
+    static Spice.Params.Param LargeString(System.String value)
+    static Spice.Params.Param MonthDayNanoInterval(System.Int32 months, System.Int32 days, System.Int64 nanoseconds)
+    static Spice.Params.Param MonthInterval(System.Int32 months)
+    static Spice.Params.Param Null()
+    static Spice.Params.Param String(System.String value)
+    static Spice.Params.Param Time32(System.Int32 value, Apache.Arrow.Types.TimeUnit unit)
+    static Spice.Params.Param Time64(System.Int64 value, Apache.Arrow.Types.TimeUnit unit)
+    static Spice.Params.Param Time64(System.TimeOnly time, Apache.Arrow.Types.TimeUnit unit = 2)
+    static Spice.Params.Param Timestamp(System.DateTime dateTime, Apache.Arrow.Types.TimeUnit unit = 2, System.String timezone = default)
+    static Spice.Params.Param Timestamp(System.DateTimeOffset dateTimeOffset, Apache.Arrow.Types.TimeUnit unit = 2, System.String timezone = default)
+    static Spice.Params.Param Timestamp(System.Int64 value, Apache.Arrow.Types.TimeUnit unit, System.String timezone = default)
+    static Spice.Params.Param UInt16(System.UInt16 value)
+    static Spice.Params.Param UInt32(System.UInt32 value)
+    static Spice.Params.Param UInt64(System.UInt64 value)
+    static Spice.Params.Param UInt8(System.Byte value)
+    static Spice.Params.Param WithType(System.Object value, Apache.Arrow.Types.IArrowType type)
+sealed class Spice.Query.ActiveQuery
+    .ctor()
+    System.DateTimeOffset StartedAt { get; }
+    System.Int64 StartedAtMs { get; set; }
+    System.String Protocol { get; set; }
+    System.String QueryId { get; set; }
+    System.String SqlPreview { get; set; }
+sealed class Spice.Query.AsyncQuery
+    Spice.Query.QueryStatus Status { get; }
+    System.String Id { get; }
+    System.Threading.Tasks.Task CancelAsync(System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<Spice.Query.QueryResultReader> GetResultsAsync(System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<Spice.Query.QueryStatus> GetStatusAsync(System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<Spice.Query.QueryStatus> WaitAsync(System.Threading.CancellationToken cancellationToken = default)
+sealed class Spice.Query.QueryResultReader : Apache.Arrow.Ipc.IArrowArrayStream, Apache.Arrow.Ipc.IArrowReader, System.Collections.Generic.IAsyncEnumerable<Apache.Arrow.RecordBatch>, System.IDisposable
+    Apache.Arrow.Schema Schema { get; }
+    System.Collections.Generic.IAsyncEnumerator<Apache.Arrow.RecordBatch> GetAsyncEnumerator(System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.ValueTask<Apache.Arrow.RecordBatch> ReadNextRecordBatchAsync(System.Threading.CancellationToken cancellationToken = default)
+    System.Void Dispose()
+enum Spice.Query.QueryStatus
+    Cancelled = 4
+    Closed = 5
+    Failed = 3
+    Pending = 0
+    Running = 1
+    Succeeded = 2
+static class Spice.Query.QueryStatusExtensions
+    static System.Boolean IsTerminal(Spice.Query.QueryStatus status)
+sealed class Spice.Search.SearchMatch
+    .ctor()
+    System.Collections.Generic.IReadOnlyDictionary<System.String, System.Collections.Generic.IReadOnlyList<System.Text.Json.JsonElement>> Matches { get; set; }
+    System.Collections.Generic.IReadOnlyDictionary<System.String, System.Text.Json.JsonElement> Data { get; set; }
+    System.Collections.Generic.IReadOnlyDictionary<System.String, System.Text.Json.JsonElement> Metadata { get; set; }
+    System.Collections.Generic.IReadOnlyDictionary<System.String, System.Text.Json.JsonElement> PrimaryKey { get; set; }
+    System.Double Score { get; set; }
+    System.String Dataset { get; set; }
+sealed class Spice.Search.SearchRequest
+    .ctor(System.String text)
+    System.Collections.Generic.IReadOnlyList<System.String> AdditionalColumns { get; set; }
+    System.Collections.Generic.IReadOnlyList<System.String> Datasets { get; set; }
+    System.Collections.Generic.IReadOnlyList<System.String> Keywords { get; set; }
+    System.Int32? Limit { get; set; }
+    System.String Text { get; set; }
+    System.String Where { get; set; }
+sealed class Spice.Search.SearchResponse
+    .ctor()
+    System.Collections.Generic.IReadOnlyList<Spice.Search.SearchMatch> Results { get; set; }
+    System.Int64 DurationMs { get; set; }
+sealed class Spice.SpiceClient : System.IDisposable
+    System.String FlightAddress { get; }
+    System.String HttpAddress { get; }
+    System.Threading.Tasks.Task CancelActiveQueryAsync(System.String queryId, System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task RefreshDatasetAsync(System.String datasetName, Spice.Datasets.RefreshOptions options, System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task RefreshDatasetAsync(System.String datasetName, System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<Spice.Nsql.NsqlResponse> NsqlAsync(Spice.Nsql.NsqlRequest request, System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<Spice.Query.AsyncQuery> QueryAsync(System.String sql, System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<Spice.Query.AsyncQuery> QueryWithParamsAsync(System.String sql, System.Collections.Generic.IEnumerable<System.Object> parameters, System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<Spice.Query.AsyncQuery> QueryWithParamsAsync(System.String sql, params System.Object[] parameters)
+    System.Threading.Tasks.Task<Spice.Query.QueryResultReader> SqlAsync(System.String sql, System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<Spice.Query.QueryResultReader> SqlWithParamsAsync(System.String sql, System.Collections.Generic.IEnumerable<System.Object> parameters, System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<Spice.Query.QueryResultReader> SqlWithParamsAsync(System.String sql, params System.Object[] parameters)
+    System.Threading.Tasks.Task<Spice.Search.SearchResponse> SearchAsync(Spice.Search.SearchRequest request, System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<System.Boolean> IsSpiceHealthyAsync(System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<System.Boolean> IsSpiceReadyAsync(System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Spice.Query.ActiveQuery>> ListActiveQueriesAsync(System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Spice.Status.ConnectionDetails>> GetRuntimeStatusAsync(System.Threading.CancellationToken cancellationToken = default)
+    System.Threading.Tasks.Task<System.String> NsqlGenerateSqlAsync(Spice.Nsql.NsqlRequest request, System.Threading.CancellationToken cancellationToken = default)
+    System.Void Dispose()
+sealed class Spice.SpiceClientBuilder
+    .ctor()
+    Spice.SpiceClient Build()
+    Spice.SpiceClientBuilder WithApiKey(System.String apiKey)
+    Spice.SpiceClientBuilder WithFlightAddress(System.String flightAddress)
+    Spice.SpiceClientBuilder WithHttpAddress(System.String httpAddress)
+    Spice.SpiceClientBuilder WithMaxRetries(System.Int32 maxRetries)
+    Spice.SpiceClientBuilder WithSpiceCloud(System.String apiKey)
+    Spice.SpiceClientBuilder WithTls(System.Boolean useTls = True)
+    Spice.SpiceClientBuilder WithTlsClientCertificate(System.String certFile, System.String keyFile)
+    Spice.SpiceClientBuilder WithTlsRootCertificate(System.String caFile)
+    Spice.SpiceClientBuilder WithUserAgent(System.String userAgent)
+enum Spice.Status.ComponentStatus
+    Disabled = 3
+    Error = 4
+    Initializing = 1
+    NotLoaded = 7
+    Ready = 2
+    Refreshing = 5
+    ShuttingDown = 6
+    Unknown = 0
+sealed class Spice.Status.ConnectionDetails
+    .ctor()
+    Spice.Status.ComponentStatus Status { get; set; }
+    System.String Endpoint { get; set; }
+    System.String Name { get; set; }
+    System.String StatusText { get; set; }

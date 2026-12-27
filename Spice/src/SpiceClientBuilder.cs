@@ -26,8 +26,17 @@ using Spice.Config;
 
 namespace Spice;
 
-public class SpiceClientBuilder
+/// <summary>
+/// Configures and creates <see cref="SpiceClient"/> instances.
+/// </summary>
+/// <remarks>
+/// A builder can be used more than once. Each <see cref="Build"/> returns a new client made from
+/// the settings the builder has at that moment. Changing the builder afterwards, building again,
+/// or disposing another client does not affect a client that was already built.
+/// </remarks>
+public sealed class SpiceClientBuilder
 {
+    // Holds the settings. It is never initialized and never handed out: Build() copies it.
     private readonly SpiceClient _spiceClient = new();
 
     /// <summary>
@@ -173,6 +182,9 @@ public class SpiceClientBuilder
     /// scheme has no TLS, instead of connecting without it. An address that is not set stays at its
     /// local default, which has no TLS: the client is built, and the calls that would use that
     /// address throw <see cref="InvalidOperationException"/>. Set both addresses when both are used.
+    /// The same holds without a TLS setting when one address is passed with a scheme that has TLS
+    /// and the other is not set: the calls that would go to the default address throw. Pass the
+    /// other address too, with or without TLS.
     /// </remarks>
     /// <param name="useTls">Whether to use TLS (true) or plaintext (false)</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
@@ -192,8 +204,17 @@ public class SpiceClientBuilder
     /// <param name="certFile">Path to the client certificate PEM file.</param>
     /// <param name="keyFile">Path to the client private key PEM file.</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
+    /// <exception cref="System.ArgumentNullException">Thrown when certFile or keyFile is null.</exception>
+    /// <exception cref="System.ArgumentException">Thrown when certFile or keyFile is empty or whitespace.</exception>
     public SpiceClientBuilder WithTlsClientCertificate(string certFile, string keyFile)
     {
+#if NET8_0_OR_GREATER
+        ArgumentException.ThrowIfNullOrWhiteSpace(certFile);
+        ArgumentException.ThrowIfNullOrWhiteSpace(keyFile);
+#else
+        ThrowHelper.ThrowIfNullOrWhiteSpace(certFile, nameof(certFile));
+        ThrowHelper.ThrowIfNullOrWhiteSpace(keyFile, nameof(keyFile));
+#endif
         _spiceClient.TlsClientCertFile = certFile;
         _spiceClient.TlsClientKeyFile = keyFile;
         _spiceClient.UseTls = true;
@@ -212,17 +233,29 @@ public class SpiceClientBuilder
     /// </remarks>
     /// <param name="caFile">Path to the CA certificate PEM file.</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
+    /// <exception cref="System.ArgumentNullException">Thrown when caFile is null.</exception>
+    /// <exception cref="System.ArgumentException">Thrown when caFile is empty or whitespace.</exception>
     public SpiceClientBuilder WithTlsRootCertificate(string caFile)
     {
+#if NET8_0_OR_GREATER
+        ArgumentException.ThrowIfNullOrWhiteSpace(caFile);
+#else
+        ThrowHelper.ThrowIfNullOrWhiteSpace(caFile, nameof(caFile));
+#endif
         _spiceClient.TlsRootCertFile = caFile;
         _spiceClient.UseTls = true;
         return this;
     }
 
     /// <summary>
-    /// Initiates <see cref="SpiceClient" /> with provided parameters.
+    /// Creates a <see cref="SpiceClient"/> from the settings the builder has now.
     /// </summary>
-    /// <returns>The current instance of <see cref="SpiceClient"/> for method chaining.</returns>
+    /// <remarks>
+    /// Each call returns a new client with its own connections. A client keeps the settings it
+    /// was built with: changing the builder and building again does not change it, and disposing
+    /// one client does not affect another. Dispose each client that is built.
+    /// </remarks>
+    /// <returns>A new <see cref="SpiceClient"/></returns>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when signing in to Spice Cloud fails: with <see cref="Spice.Errors.SpiceStatus.FailedToAuthenticate"/>
     /// when the key is refused, and otherwise with the status of what went wrong, such as
@@ -240,7 +273,8 @@ public class SpiceClientBuilder
     /// </exception>
     public SpiceClient Build()
     {
-        _spiceClient.Init();
-        return _spiceClient;
+        var client = _spiceClient.CopySettings();
+        client.Init();
+        return client;
     }
 }

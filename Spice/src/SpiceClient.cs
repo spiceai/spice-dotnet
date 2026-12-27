@@ -33,56 +33,75 @@ using Spice.Status;
 
 namespace Spice;
 
-public class SpiceClient : IDisposable
+/// <summary>
+/// A client for a Spice runtime or Spice.ai Cloud. Create one with <see cref="SpiceClientBuilder"/>.
+/// </summary>
+/// <remarks>
+/// A client holds a gRPC channel and an HTTP client. Create one for the lifetime of the
+/// application, share it between threads, and dispose it on shutdown.
+/// </remarks>
+public sealed class SpiceClient : IDisposable
 {
     /// <summary>
-    /// Gets or sets the application ID. This property is internal set and can be null.
+    /// Creates a client with the default local endpoints. <see cref="SpiceClientBuilder.Build"/>
+    /// sets the properties and then calls <see cref="Init"/>.
     /// </summary>
-    public string? AppId { get; internal set; }
+    internal SpiceClient()
+    {
+    }
 
     /// <summary>
-    /// Gets or sets the API key. This property is internal set and can be null.
+    /// The application ID, taken from a Spice.ai Cloud API key (<c>appId|key</c>). Null for any other key.
     /// </summary>
-    public string? ApiKey { get; internal set; }
+    internal string? AppId { get; set; }
 
     /// <summary>
-    /// Gets or sets the User-Agent string. This property is internal set and can be null.
+    /// The API key. Not readable outside the SDK: a client lives as long as the application,
+    /// and a secret on a public property ends up in logs and object dumps.
     /// </summary>
-    public string? UserAgent { get; internal set; }
+    internal string? ApiKey { get; set; }
 
     /// <summary>
-    /// Gets or sets the flight address. This property is internal set and defaults to local flight endpoint.
+    /// The User-Agent sent with each request, or null for the SDK default.
+    /// </summary>
+    internal string? UserAgent { get; set; }
+
+    /// <summary>
+    /// The address of the runtime's Arrow Flight endpoint, as given to
+    /// <see cref="SpiceClientBuilder.WithFlightAddress"/>. Defaults to the local runtime.
     /// </summary>
     public string FlightAddress { get; internal set; } = SpiceDefaultConfigLocal.FlightAddress;
 
     /// <summary>
-    /// Gets or sets the HTTP address. This property is internal set and defaults to local HTTP endpoint.
+    /// The address of the runtime's HTTP endpoint, as given to
+    /// <see cref="SpiceClientBuilder.WithHttpAddress"/>. Defaults to the local runtime.
     /// </summary>
     public string HttpAddress { get; internal set; } = SpiceDefaultConfigLocal.HttpAddress;
 
     /// <summary>
-    /// Gets or sets the maximum number of retries. This property is internal set and defaults to 3.
+    /// The maximum number of retries for the steps of a query that come before its result is
+    /// fetched. Defaults to 3.
     /// </summary>
-    public int MaxRetries { get; internal set; } = 3;
+    internal int MaxRetries { get; set; } = 3;
 
     /// <summary>
-    /// Gets or sets whether to use TLS for connections. This property is internal set and defaults to false for local connections.
+    /// Gets or sets whether to use TLS for connections. Defaults to false for local connections.
     /// </summary>
-    public bool UseTls { get; internal set; }
+    internal bool UseTls { get; set; }
 
     /// <summary>
     /// Gets or sets the path to a PEM-encoded client certificate file for mTLS.
     /// Must be used together with <see cref="TlsClientKeyFile"/>.
     /// Not supported by the .NET Standard 2.0 build of the SDK.
     /// </summary>
-    public string? TlsClientCertFile { get; internal set; }
+    internal string? TlsClientCertFile { get; set; }
 
     /// <summary>
     /// Gets or sets the path to a PEM-encoded client private key file for mTLS.
     /// Must be used together with <see cref="TlsClientCertFile"/>.
     /// Not supported by the .NET Standard 2.0 build of the SDK.
     /// </summary>
-    public string? TlsClientKeyFile { get; internal set; }
+    internal string? TlsClientKeyFile { get; set; }
 
     /// <summary>
     /// Gets or sets the path to a PEM-encoded CA certificate file for server verification.
@@ -90,7 +109,7 @@ public class SpiceClient : IDisposable
     /// the server's certificate must chain to this CA and be issued for the host in the address.
     /// Not supported by the .NET Standard 2.0 build of the SDK.
     /// </summary>
-    public string? TlsRootCertFile { get; internal set; }
+    internal string? TlsRootCertFile { get; set; }
 
     /// <summary>Whether <see cref="FlightAddress"/> was passed to the builder, as opposed to the default.</summary>
     internal bool FlightAddressSetByCaller { get; set; }
@@ -102,10 +121,16 @@ public class SpiceClient : IDisposable
     private SpiceHttpClient? HttpClient { get; set; }
 
     // Why this client makes no Flight calls, or no HTTP calls: set by Init() in place of the
-    // transport when TLS is asked for and that transport's address is a default without TLS.
+    // transport when that transport's address is a default without TLS, and TLS is asked for or
+    // the other address was passed with a scheme that has TLS.
     private string? _flightRefusal;
     private string? _httpRefusal;
 
+    /// <summary>
+    /// A client with the settings of this one, for <see cref="Init"/> to run on. The builder
+    /// calls it on the client that holds its settings, which is never initialized.
+    /// </summary>
+    internal SpiceClient CopySettings() => (SpiceClient)MemberwiseClone();
 
     internal void Init()
     {
@@ -160,9 +185,15 @@ public class SpiceClient : IDisposable
                 "Use https://, or remove the TLS settings.");
         }
 
-        // Build() may run again on the builder that made this client, and it configures this
-        // same client. The transports are replaced together, and only once both exist, so that
-        // no later call can use one that was made from settings the caller has since changed.
+        // An address with TLS says what the caller expects of the connection. The other address,
+        // when the caller did not pass it, is the local default without TLS, and a call to it
+        // would go out in plaintext, with the API key if there is one: those calls are refused
+        // too. An address without TLS that the caller did pass is a choice, and is used.
+        var flightDefaultBesideTls = flightHasNoTls && !FlightAddressSetByCaller && !httpHasNoTls;
+        var httpDefaultBesideTls = httpHasNoTls && !HttpAddressSetByCaller && !flightHasNoTls;
+
+        // The transports are set together, and only once both exist: a client that Build()
+        // returns has both, made from the same settings, and one that fails to build has neither.
         SpiceFlightClient? flightClient = null;
         SpiceHttpClient? httpClient = null;
         string? flightRefusal = null;
@@ -174,6 +205,12 @@ public class SpiceClient : IDisposable
                 flightRefusal =
                     $"TLS is asked for, but no Flight address was set, and the default '{FlightAddress}' does not use TLS. " +
                     "Pass a grpc+tls:// or https:// address to WithFlightAddress, or remove the TLS settings.";
+            }
+            else if (flightDefaultBesideTls)
+            {
+                flightRefusal =
+                    $"The HTTP address '{HttpAddress}' uses TLS, but no Flight address was set, and the default '{FlightAddress}' does not use TLS. " +
+                    "Pass a grpc+tls:// or https:// address to WithFlightAddress, or pass an address without TLS to make Flight calls without it.";
             }
             else
             {
@@ -189,6 +226,12 @@ public class SpiceClient : IDisposable
                     $"TLS is asked for, but no HTTP address was set, and the default '{HttpAddress}' does not use TLS. " +
                     "Pass an https:// address to WithHttpAddress, or remove the TLS settings.";
             }
+            else if (httpDefaultBesideTls)
+            {
+                httpRefusal =
+                    $"The Flight address '{FlightAddress}' uses TLS, but no HTTP address was set, and the default '{HttpAddress}' does not use TLS. " +
+                    "Pass an https:// address to WithHttpAddress, or pass an address without TLS to make HTTP calls without it.";
+            }
             else
             {
                 httpClient = new SpiceHttpClient(HttpAddress, ApiKey, UserAgent, TlsClientCertFile, TlsClientKeyFile, TlsRootCertFile);
@@ -200,8 +243,6 @@ public class SpiceClient : IDisposable
             throw;
         }
 
-        // The transports of an earlier Build() are let go, not disposed: a call that another
-        // thread started on one of them before this Build() still runs to its end.
         FlightClient = flightClient;
         HttpClient = httpClient;
         _flightRefusal = flightRefusal;
@@ -222,15 +263,38 @@ public class SpiceClient : IDisposable
     /// Runs sql against the Flight endpoint and streams the results back synchronously.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The task completes once the runtime has sent the schema of the result. The returned reader
+    /// then reads one record batch from the runtime per read: the result is not buffered.
+    /// </para>
+    /// <para>
     /// Use <see cref="QueryAsync"/> instead to submit sql for asynchronous execution on the
     /// runtime and poll for completion, which requires the runtime to be running in
     /// distributed/scheduler mode.
+    /// </para>
     /// </remarks>
+    /// <example>
+    /// <code>
+    /// using var reader = await client.SqlAsync("SELECT * FROM taxi_trips LIMIT 10", cancellationToken);
+    /// await foreach (var batch in reader.WithCancellation(cancellationToken))
+    /// {
+    ///     using (batch)
+    ///     {
+    ///         Console.WriteLine(batch.Length);
+    ///     }
+    /// }
+    /// </code>
+    /// </example>
     /// <returns>
     /// The result as a <see cref="QueryResultReader"/>: read it with <c>await foreach</c> or with
     /// <see cref="QueryResultReader.ReadNextRecordBatchAsync"/>, and dispose it when done
     /// </returns>
     /// <param name="sql">SQL to be executed against Spice</param>
+    /// <param name="cancellationToken">
+    /// Token to cancel the query while it is being started: asking the runtime for the result,
+    /// the waits between retries, and the wait for the schema. It does not govern the returned
+    /// reader. Cancel a read with the token passed to it, or end the query by disposing the reader.
+    /// </param>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
@@ -238,9 +302,10 @@ public class SpiceClient : IDisposable
     /// says why.
     /// </exception>
     /// <exception cref="System.OperationCanceledException">
-    /// Thrown by a read from the returned stream when the token passed to that read is cancelled
+    /// Thrown when <paramref name="cancellationToken"/> is cancelled, and by a read from the
+    /// returned stream when the token passed to that read is cancelled
     /// </exception>
-    public Task<QueryResultReader> SqlAsync(string sql)
+    public Task<QueryResultReader> SqlAsync(string sql, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -249,7 +314,7 @@ public class SpiceClient : IDisposable
 #endif
         if (FlightClient == null) throw new InvalidOperationException(_flightRefusal ?? "FlightClient not initialized");
 
-        return FlightClient.SqlAsync(sql);
+        return FlightClient.SqlAsync(sql, cancellationToken);
     }
 
     /// <summary>
@@ -268,20 +333,23 @@ public class SpiceClient : IDisposable
     /// <example>
     /// <code>
     /// // With automatic type inference
-    /// var result = await client.SqlWithParamsAsync(
+    /// using var result = await client.SqlWithParamsAsync(
     ///     "SELECT * FROM table WHERE id = $1 AND name = $2",
     ///     123, "test");
     ///
     /// // With explicit types
-    /// var result = await client.SqlWithParamsAsync(
+    /// using var typed = await client.SqlWithParamsAsync(
     ///     "SELECT * FROM table WHERE id = $1 AND amount = $2",
     ///     Param.Int32(123), Param.Double(99.99));
     /// </code>
     /// </example>
     /// </summary>
     /// <remarks>
-    /// Use <see cref="QueryWithParamsAsync"/> instead to submit the parameterized query for
-    /// asynchronous execution on the runtime, which requires distributed/scheduler mode.
+    /// This overload takes no <see cref="CancellationToken"/>: a token cannot follow a
+    /// <c>params</c> array. Use <see cref="SqlWithParamsAsync(string, IEnumerable{object}, CancellationToken)"/>
+    /// to cancel the query. Use <see cref="QueryWithParamsAsync(string, object[])"/> instead to
+    /// submit the parameterized query for asynchronous execution on the runtime, which requires
+    /// distributed/scheduler mode.
     /// </remarks>
     /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
     /// <param name="parameters">The parameter values (can be plain values or Param instances)</param>
@@ -290,9 +358,13 @@ public class SpiceClient : IDisposable
     /// read it with <c>await foreach</c> or with <see cref="QueryResultReader.ReadNextRecordBatchAsync"/>,
     /// and dispose it when done, which also closes the prepared statement
     /// </returns>
-    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty, when the parameter array itself is null, or when a parameter has a type that cannot be bound</exception>
+    /// <exception cref="System.ArgumentException">
+    /// Thrown when provided sql is null or empty, when the parameter array itself is null, when a
+    /// parameter has a type that cannot be bound, or when a parameter is a <see cref="CancellationToken"/>
+    /// </exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
@@ -302,7 +374,57 @@ public class SpiceClient : IDisposable
     /// <exception cref="System.OperationCanceledException">
     /// Thrown by a read from the returned stream when the token passed to that read is cancelled
     /// </exception>
-    public Task<QueryResultReader> SqlWithParamsAsync(string sql, params object?[] parameters)
+    public Task<QueryResultReader> SqlWithParamsAsync(string sql, params object?[] parameters) =>
+        SqlWithParamsCoreAsync(sql, parameters, CancellationToken.None);
+
+    /// <summary>
+    /// Executes a parameterized SQL query as a Flight SQL prepared statement, with a token to
+    /// cancel it. Takes the parameters as a collection so that the token can follow them.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// using var result = await client.SqlWithParamsAsync(
+    ///     "SELECT * FROM table WHERE id = $1 AND name = $2",
+    ///     new object?[] { 123, "test" },
+    ///     cancellationToken);
+    /// </code>
+    /// </example>
+    /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
+    /// <param name="parameters">The parameter values (can be plain values or Param instances), in placeholder order</param>
+    /// <param name="cancellationToken">
+    /// Token to cancel the query while it is being started: creating the statement, binding its
+    /// parameters, asking the runtime for the result, the waits between retries, and the wait for
+    /// the schema. It does not govern the returned reader. Cancel a read with the token passed to
+    /// it, or end the query by disposing the reader.
+    /// </param>
+    /// <returns>
+    /// The result as a <see cref="QueryResultReader"/>, the type <see cref="SqlAsync"/> returns:
+    /// read it with <c>await foreach</c> or with <see cref="QueryResultReader.ReadNextRecordBatchAsync"/>,
+    /// and dispose it when done, which also closes the prepared statement
+    /// </returns>
+    /// <exception cref="System.ArgumentException">
+    /// Thrown when provided sql is null or empty, when parameters is null, when a parameter has a
+    /// type that cannot be bound, or when a parameter is a <see cref="CancellationToken"/>
+    /// </exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
+    /// </exception>
+    /// <exception cref="Spice.Errors.SpiceException">
+    /// Thrown when the runtime rejects the query or cannot be reached. Reading the returned stream
+    /// throws it as well when the stream breaks before its end. <see cref="Spice.Errors.SpiceException.Status"/>
+    /// says why.
+    /// </exception>
+    /// <exception cref="System.OperationCanceledException">
+    /// Thrown when <paramref name="cancellationToken"/> is cancelled, and by a read from the
+    /// returned stream when the token passed to that read is cancelled
+    /// </exception>
+    public Task<QueryResultReader> SqlWithParamsAsync(
+        string sql, IEnumerable<object?> parameters, CancellationToken cancellationToken = default) =>
+        SqlWithParamsCoreAsync(sql, parameters, cancellationToken);
+
+    private Task<QueryResultReader> SqlWithParamsCoreAsync(
+        string sql, IEnumerable<object?>? parameters, CancellationToken cancellationToken)
     {
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -315,21 +437,49 @@ public class SpiceClient : IDisposable
             throw new ArgumentException("No SQL provided", nameof(sql));
         }
 
-        // A bare null argument binds to the array itself, not to one null value.
+        var values = ToParameterArray(parameters, nameof(SqlWithParamsAsync), nameof(SqlAsync));
+        var parameterBatch = values.Length > 0 ? ParameterBatch.CreateParameterBatch(values) : null;
+        return FlightClient.SqlWithParamsAsync(sql, parameterBatch, cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the parameters of a query as an array, and rejects a
+    /// <see cref="CancellationToken"/> among them.
+    /// </summary>
+    /// <remarks>
+    /// A token passed after the values of a <c>params</c> call binds as one more parameter: the
+    /// compiler accepts it, and the query would run without the token.
+    /// </remarks>
+    private static object?[] ToParameterArray(
+        IEnumerable<object?>? parameters, string methodName, string methodWithoutParameters)
+    {
+        // A bare null argument binds to the collection itself, not to one null value.
         if (parameters == null)
         {
             throw new ArgumentNullException(
-                nameof(parameters), "Pass a null value as (object?)null, or call SqlAsync for a query without parameters.");
+                nameof(parameters),
+                $"Pass a null value as (object?)null, or call {methodWithoutParameters} for a query without parameters.");
         }
 
-        var parameterBatch = parameters.Length > 0 ? ParameterBatch.CreateParameterBatch(parameters) : null;
-        return FlightClient.SqlWithParamsAsync(sql, parameterBatch);
+        var values = parameters as object?[] ?? parameters.ToArray();
+        foreach (var value in values)
+        {
+            if (value is CancellationToken)
+            {
+                throw new ArgumentException(
+                    $"A CancellationToken was passed to {methodName} as a query parameter. To cancel the query, pass the parameters as a collection followed by the token: {methodName}(sql, new object?[] {{ ... }}, cancellationToken).",
+                    nameof(parameters));
+            }
+        }
+
+        return values;
     }
 
     /// <summary>
     /// Refreshes a dataset in the Spice runtime using the dataset's configured refresh settings.
     /// </summary>
     /// <param name="datasetName">The name of the dataset to refresh</param>
+    /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
     /// <exception cref="Spice.Errors.SpiceException">
@@ -337,7 +487,9 @@ public class SpiceClient : IDisposable
     /// answers with an error or with something the SDK cannot read.
     /// <see cref="Spice.Errors.SpiceException.Status"/> says why
     /// </exception>
-    public Task RefreshDatasetAsync(string datasetName) => RefreshDatasetAsync(datasetName, null);
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    public Task RefreshDatasetAsync(string datasetName, CancellationToken cancellationToken = default) =>
+        RefreshDatasetAsync(datasetName, null, cancellationToken);
 
     /// <summary>
     /// Refreshes a dataset in the Spice runtime, overriding the dataset's configured
@@ -353,6 +505,7 @@ public class SpiceClient : IDisposable
     /// </example>
     /// <param name="datasetName">The name of the dataset to refresh</param>
     /// <param name="options">Overrides for this refresh, or null to use the dataset configuration</param>
+    /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when datasetName is null or empty</exception>
     /// <exception cref="Spice.Errors.SpiceException">
@@ -360,7 +513,8 @@ public class SpiceClient : IDisposable
     /// answers with an error or with something the SDK cannot read.
     /// <see cref="Spice.Errors.SpiceException.Status"/> says why
     /// </exception>
-    public Task RefreshDatasetAsync(string datasetName, RefreshOptions? options)
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    public Task RefreshDatasetAsync(string datasetName, RefreshOptions? options, CancellationToken cancellationToken = default)
     {
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -369,7 +523,7 @@ public class SpiceClient : IDisposable
 #endif
         if (HttpClient == null) throw new InvalidOperationException(_httpRefusal ?? "HttpClient not initialized");
 
-        return HttpClient.RefreshDatasetAsync(datasetName, options);
+        return HttpClient.RefreshDatasetAsync(datasetName, options, cancellationToken);
     }
 
     /// <summary>
@@ -395,7 +549,8 @@ public class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token used to cancel the probe</param>
     /// <returns>A task that resolves to true when the runtime reports healthy, false otherwise</returns>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<bool> IsSpiceHealthyAsync(CancellationToken cancellationToken = default)
@@ -422,7 +577,8 @@ public class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token used to cancel the probe</param>
     /// <returns>A task that resolves to true when the runtime reports ready, false otherwise</returns>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
     public Task<bool> IsSpiceReadyAsync(CancellationToken cancellationToken = default)
@@ -449,7 +605,8 @@ public class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>One entry per component, in the order the runtime reports them</returns>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
@@ -505,7 +662,7 @@ public class SpiceClient : IDisposable
     /// Lists the synchronous queries currently running on the runtime.
     /// </summary>
     /// <remarks>
-    /// Synchronous queries are the ones started by <see cref="SqlAsync"/>, <see cref="SqlWithParamsAsync"/>,
+    /// Synchronous queries are the ones started by <see cref="SqlAsync"/>, <see cref="SqlWithParamsAsync(string, object[])"/>,
     /// FlightSQL, NSQL, and search. The runtime does not return a query's ID to the client that
     /// submitted it, so this is how to find the ID that <see cref="CancelActiveQueryAsync"/> needs.
     ///
@@ -525,7 +682,8 @@ public class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the request</param>
     /// <returns>The running queries, empty when none are running</returns>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
@@ -561,7 +719,8 @@ public class SpiceClient : IDisposable
     /// <returns>A task representing the asynchronous operation</returns>
     /// <exception cref="System.ArgumentException">Thrown when queryId is null, empty, or not a valid UUID</exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">
     /// Thrown when the request fails: the runtime cannot be reached, does not answer in time, or
@@ -602,7 +761,8 @@ public class SpiceClient : IDisposable
     /// <returns>A handle for polling status and retrieving results</returns>
     /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty</exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
     /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
@@ -624,17 +784,62 @@ public class SpiceClient : IDisposable
     /// </summary>
     /// <remarks>
     /// Async queries require the runtime to be running in distributed/scheduler mode. Use
-    /// <see cref="SqlWithParamsAsync"/> for synchronous, streaming parameterized queries.
+    /// <see cref="SqlWithParamsAsync(string, object[])"/> for synchronous, streaming parameterized
+    /// queries. This overload takes no <see cref="CancellationToken"/>: a token cannot follow a
+    /// <c>params</c> array. Use <see cref="QueryWithParamsAsync(string, IEnumerable{object}, CancellationToken)"/>
+    /// to cancel the submission.
     /// </remarks>
     /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
     /// <param name="parameters">The parameter values</param>
     /// <returns>A handle for polling status and retrieving results</returns>
-    /// <exception cref="System.ArgumentException">Thrown when provided sql is null or empty, or when the parameter array itself is null</exception>
+    /// <exception cref="System.ArgumentException">
+    /// Thrown when provided sql is null or empty, when the parameter array itself is null, or
+    /// when a parameter is a <see cref="CancellationToken"/>
+    /// </exception>
     /// <exception cref="System.InvalidOperationException">
-    /// Thrown when TLS is asked for and the address this call uses was not set: its default has no TLS
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
     /// </exception>
     /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
-    public Task<AsyncQuery> QueryWithParamsAsync(string sql, params object?[] parameters)
+    public Task<AsyncQuery> QueryWithParamsAsync(string sql, params object?[] parameters) =>
+        QueryWithParamsCoreAsync(sql, parameters, CancellationToken.None);
+
+    /// <summary>
+    /// Submits a parameterized query for asynchronous execution, with a token to cancel the
+    /// submission. Takes the parameters as a collection so that the token can follow them.
+    /// </summary>
+    /// <remarks>
+    /// The token cancels the submission only. To cancel a query the runtime has accepted, call
+    /// <see cref="AsyncQuery.CancelAsync"/> on the returned handle.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// var query = await client.QueryWithParamsAsync(
+    ///     "SELECT * FROM taxi_trips WHERE passenger_count = $1",
+    ///     new object?[] { 2 },
+    ///     cancellationToken);
+    /// </code>
+    /// </example>
+    /// <param name="sql">SQL query with positional parameter placeholders ($1, $2, etc.)</param>
+    /// <param name="parameters">The parameter values, in placeholder order</param>
+    /// <param name="cancellationToken">Token to cancel the submission</param>
+    /// <returns>A handle for polling status and retrieving results</returns>
+    /// <exception cref="System.ArgumentException">
+    /// Thrown when provided sql is null or empty, when parameters is null, or when a parameter is
+    /// a <see cref="CancellationToken"/>
+    /// </exception>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
+    /// uses TLS: the default has no TLS
+    /// </exception>
+    /// <exception cref="Spice.Errors.SpiceException">Thrown when the runtime rejects the query or cannot be reached</exception>
+    /// <exception cref="System.OperationCanceledException">Thrown when <paramref name="cancellationToken"/> is cancelled</exception>
+    public Task<AsyncQuery> QueryWithParamsAsync(
+        string sql, IEnumerable<object?> parameters, CancellationToken cancellationToken = default) =>
+        QueryWithParamsCoreAsync(sql, parameters, cancellationToken);
+
+    private Task<AsyncQuery> QueryWithParamsCoreAsync(
+        string sql, IEnumerable<object?>? parameters, CancellationToken cancellationToken)
     {
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -643,15 +848,9 @@ public class SpiceClient : IDisposable
 #endif
         if (FlightClient == null) throw new InvalidOperationException(_flightRefusal ?? "FlightClient not initialized");
 
-        // A bare null argument binds to the array itself, not to one null value.
-        if (parameters == null)
-        {
-            throw new ArgumentNullException(
-                nameof(parameters), "Pass a null value as (object?)null, or call QueryAsync for a query without parameters.");
-        }
-
-        object? boundParameters = parameters.Length > 0 ? parameters : null;
-        return FlightClient.QueryAsync(sql, boundParameters, CancellationToken.None);
+        var values = ToParameterArray(parameters, nameof(QueryWithParamsAsync), nameof(QueryAsync));
+        object? boundParameters = values.Length > 0 ? values : null;
+        return FlightClient.QueryAsync(sql, boundParameters, cancellationToken);
     }
 
     /// <summary>
@@ -659,7 +858,7 @@ public class SpiceClient : IDisposable
     /// then running it.
     /// </summary>
     /// <remarks>
-    /// The generated SQL is returned in <see cref="NsqlResponse.SQL"/>. The runtime executes
+    /// The generated SQL is returned in <see cref="NsqlResponse.Sql"/>. The runtime executes
     /// it read-only and retries generation when the query fails to run, so a thrown exception
     /// means generation or execution failed repeatedly.
     ///
@@ -671,7 +870,7 @@ public class SpiceClient : IDisposable
     /// <example>
     /// <code>
     /// var result = await client.NsqlAsync(new NsqlRequest("top 5 customers by revenue"));
-    /// Console.WriteLine(result.SQL);
+    /// Console.WriteLine(result.Sql);
     /// </code>
     /// </example>
     /// <param name="request">The natural-language query to answer</param>
@@ -702,7 +901,7 @@ public class SpiceClient : IDisposable
     /// </summary>
     /// <remarks>
     /// Use it to inspect or edit the query before running it, or to run it through
-    /// <see cref="SqlAsync"/> or <see cref="SqlWithParamsAsync"/> so the results arrive as Arrow
+    /// <see cref="SqlAsync"/> or <see cref="SqlWithParamsAsync(string, object[])"/> so the results arrive as Arrow
     /// rather than decoded JSON.
     /// </remarks>
     /// <example>
@@ -737,27 +936,15 @@ public class SpiceClient : IDisposable
     private bool _disposed;
 
     /// <summary>
-    /// Releases all resources used by the <see cref="SpiceClient"/>.
+    /// Releases the gRPC channel and the HTTP client. A result the client returned is not
+    /// disposed with it: dispose each one.
     /// </summary>
     public void Dispose()
     {
-        Dispose(true);
-        GC.SuppressFinalize(this);
-    }
-
-    /// <summary>
-    /// Releases the unmanaged resources used by the <see cref="SpiceClient"/> and optionally releases the managed resources.
-    /// </summary>
-    /// <param name="disposing">true to release both managed and unmanaged resources; false to release only unmanaged resources.</param>
-    protected virtual void Dispose(bool disposing)
-    {
         if (_disposed) return;
 
-        if (disposing)
-        {
-            FlightClient?.Dispose();
-            HttpClient?.Dispose();
-        }
+        FlightClient?.Dispose();
+        HttpClient?.Dispose();
 
         _disposed = true;
     }

@@ -349,20 +349,29 @@ internal class SpiceFlightClient : IDisposable
         };
     }
 
-    internal async Task<QueryResultReader> SqlAsync(string sql)
+    /// <summary>
+    /// Asks the runtime for the result of sql with GetFlightInfo and reads it with DoGet.
+    /// </summary>
+    /// <param name="sql">The SQL to run</param>
+    /// <param name="cancellationToken">
+    /// Cancels starting the query: the request for the result, the waits between retries, and
+    /// the wait for the schema. It does not govern the returned reader.
+    /// </param>
+    internal async Task<QueryResultReader> SqlAsync(string sql, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(sql))
         {
-            throw new ArgumentException("No SQL provided");
+            throw new ArgumentException("No SQL provided", nameof(sql));
         }
 
         // Asking for the ticket is repeated when it fails with a status that may be temporary.
         // Fetching the result is not: a failure there does not say whether the runtime ran the
         // statement, and one that changes data must not be sent twice.
-        var ticket = await _retryPolicy.ExecuteAsync(async () =>
+        var ticket = await _retryPolicy.ExecuteAsync(async attemptToken =>
         {
             var descriptor = FlightDescriptor.CreateCommandDescriptor(sql);
-            var flightInfo = await _flightClient.GetInfo(descriptor).ConfigureAwait(false);
+            var flightInfo = await _flightClient.GetInfo(descriptor, new Metadata(), null, attemptToken)
+                .ConfigureAwait(false);
 
             var endpoints = flightInfo.Endpoints;
             if (endpoints.Count == 0)
@@ -371,9 +380,9 @@ internal class SpiceFlightClient : IDisposable
             }
 
             return endpoints[0].Ticket;
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
 
-        return await OpenResultAsync(ticket, onDispose: null).ConfigureAwait(false);
+        return await OpenResultAsync(ticket, onDispose: null, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -383,7 +392,13 @@ internal class SpiceFlightClient : IDisposable
     /// </summary>
     /// <param name="sql">SQL with positional placeholders ($1, $2, ...)</param>
     /// <param name="parameters">One row holding the parameter values, or null for none</param>
-    internal async Task<QueryResultReader> SqlWithParamsAsync(string sql, RecordBatch? parameters)
+    /// <param name="cancellationToken">
+    /// Cancels starting the query: each call to the runtime up to the one that reads the result,
+    /// the waits between retries, and the wait for the schema. A statement that was created is
+    /// still closed. It does not govern the returned reader.
+    /// </param>
+    internal async Task<QueryResultReader> SqlWithParamsAsync(
+        string sql, RecordBatch? parameters, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(sql))
         {
@@ -393,18 +408,22 @@ internal class SpiceFlightClient : IDisposable
         // Creating the statement, binding its parameters and asking for the ticket are repeated,
         // from the start, when one of them fails with a status that may be temporary. Fetching
         // the result is not, for the reason given in SqlAsync.
-        var (statement, ticket) = await _retryPolicy.ExecuteAsync(async () =>
+        var (statement, ticket) = await _retryPolicy.ExecuteAsync(async attemptToken =>
         {
-            var handle = await CreatePreparedStatementAsync(sql).ConfigureAwait(false);
+            var handle = await CreatePreparedStatementAsync(sql, attemptToken).ConfigureAwait(false);
             try
             {
                 if (parameters != null)
                 {
-                    handle = await BindParametersAsync(handle, parameters).ConfigureAwait(false);
+                    // The runtime may answer the bind with a new handle, and the bind may still
+                    // fail after that: the handle to close is the last one it answered with.
+                    await BindParametersAsync(handle, parameters, updated => handle = updated, attemptToken)
+                        .ConfigureAwait(false);
                 }
 
                 var descriptor = FlightDescriptor.CreateCommandDescriptor(FlightSqlMessages.PreparedStatementQuery(handle));
-                var flightInfo = await _flightClient.GetInfo(descriptor).ConfigureAwait(false);
+                var flightInfo = await _flightClient.GetInfo(descriptor, new Metadata(), null, attemptToken)
+                    .ConfigureAwait(false);
                 if (flightInfo.Endpoints.Count == 0)
                 {
                     throw new SpiceException(SpiceStatus.Internal, "The runtime returned no endpoint for the query.");
@@ -418,12 +437,12 @@ internal class SpiceFlightClient : IDisposable
                 ClosePreparedStatementInBackground(handle);
                 throw;
             }
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
 
         try
         {
-            return await OpenResultAsync(ticket, () => ClosePreparedStatementInBackground(statement))
-                .ConfigureAwait(false);
+            return await OpenResultAsync(
+                ticket, () => ClosePreparedStatementInBackground(statement), cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -438,22 +457,42 @@ internal class SpiceFlightClient : IDisposable
     /// </summary>
     /// <param name="ticket">The ticket the runtime issued for the result</param>
     /// <param name="onDispose">Runs once when the stream is disposed, and must not block</param>
-    private async Task<QueryResultReader> OpenResultAsync(FlightTicket ticket, Action? onDispose)
+    /// <param name="cancellationToken">Cancels the wait for the schema, and the call with it</param>
+    private async Task<QueryResultReader> OpenResultAsync(
+        FlightTicket ticket, Action? onDispose, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         // The stream owns this source: cancelling it is how a read that is waiting for the
-        // next batch gets cancelled.
+        // next batch gets cancelled. The call outlives this method, so the caller's token is
+        // tied to it only until the schema has arrived.
         var callCancellation = new CancellationTokenSource();
         FlightRecordBatchStreamingCall? call = null;
         try
         {
-            call = _flightClient.GetStream(ticket, new Metadata(), null, callCancellation.Token);
-            var schema = await ReadSchemaAsync(call).ConfigureAwait(false);
+            Schema schema;
+            using (cancellationToken.Register(QueryResultReader.CancelCall, callCancellation))
+            {
+                call = _flightClient.GetStream(ticket, new Metadata(), null, callCancellation.Token);
+                schema = await ReadSchemaAsync(call).ConfigureAwait(false);
+            }
+
+            // A token cancelled just as the schema arrived has already cancelled the call.
+            cancellationToken.ThrowIfCancellationRequested();
             return new QueryResultReader(call, callCancellation, schema, onDispose);
         }
-        catch
+        catch (Exception ex)
         {
             call?.Dispose();
             callCancellation.Dispose();
+
+            // Report the caller's token, not the one the call was started with.
+            if (ex is OperationCanceledException cancelled
+                && cancellationToken.IsCancellationRequested && cancelled.CancellationToken != cancellationToken)
+            {
+                throw new OperationCanceledException(cancelled.Message, cancelled.InnerException, cancellationToken);
+            }
+
             throw;
         }
     }
@@ -476,17 +515,26 @@ internal class SpiceFlightClient : IDisposable
         }
     }
 
-    private async Task<ByteString> CreatePreparedStatementAsync(string sql)
+    private async Task<ByteString> CreatePreparedStatementAsync(string sql, CancellationToken cancellationToken)
     {
         var action = new FlightAction(
             FlightSqlMessages.CreatePreparedStatementAction, FlightSqlMessages.CreatePreparedStatementRequest(sql));
-        using var call = _flightClient.DoAction(action);
+        using var call = _flightClient.DoAction(action, new Metadata(), null, cancellationToken);
 
         ByteString? handle = null;
-        while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+        try
         {
-            var body = call.ResponseStream.Current.Body;
-            handle ??= ReadFlightSql(() => FlightSqlMessages.ReadCreatePreparedStatementResult(body));
+            while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
+            {
+                var body = call.ResponseStream.Current.Body;
+                handle ??= ReadFlightSql(() => FlightSqlMessages.ReadCreatePreparedStatementResult(body));
+            }
+        }
+        catch when (handle != null)
+        {
+            // The runtime answered with the statement before the call failed or was cancelled.
+            ClosePreparedStatementInBackground(handle);
+            throw;
         }
 
         return handle ?? throw new SpiceException(SpiceStatus.Internal, "The runtime returned no prepared statement.");
@@ -510,13 +558,15 @@ internal class SpiceFlightClient : IDisposable
     }
 
     /// <summary>
-    /// Binds one row of parameter values. Returns the handle to use from here on: a server may
-    /// answer the DoPut with a new one, and the old one is then no longer valid.
+    /// Binds one row of parameter values. A server may answer the DoPut with a new handle, and
+    /// the old one is then no longer valid: <paramref name="onNewHandle"/> is given the handle
+    /// to use from here on, as soon as it arrives.
     /// </summary>
-    private async Task<ByteString> BindParametersAsync(ByteString handle, RecordBatch parameters)
+    private async Task BindParametersAsync(
+        ByteString handle, RecordBatch parameters, Action<ByteString> onNewHandle, CancellationToken cancellationToken)
     {
         var descriptor = FlightDescriptor.CreateCommandDescriptor(FlightSqlMessages.PreparedStatementQuery(handle));
-        using var call = _flightClient.StartPut(descriptor);
+        using var call = _flightClient.StartPut(descriptor, new Metadata(), null, cancellationToken);
         try
         {
             await call.RequestStream.WriteAsync(parameters).ConfigureAwait(false);
@@ -527,25 +577,22 @@ internal class SpiceFlightClient : IDisposable
             // A runtime that refuses the bind ends the call, and a write that is still under way
             // is cancelled with it. Why the call ended is what the runtime answered, and that is
             // on the response: reading it throws the runtime's status.
-            while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+            while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
             {
             }
 
             throw;
         }
 
-        var current = handle;
-        while (await call.ResponseStream.MoveNext(CancellationToken.None).ConfigureAwait(false))
+        while (await call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false))
         {
             var metadata = call.ResponseStream.Current.ApplicationMetadata;
             var updated = ReadFlightSql(() => FlightSqlMessages.ReadDoPutPreparedStatementResult(metadata));
             if (updated != null)
             {
-                current = updated;
+                onNewHandle(updated);
             }
         }
-
-        return current;
     }
 
     /// <summary>

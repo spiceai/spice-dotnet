@@ -274,7 +274,7 @@ internal static class ParameterBatch
         }
         else if (value is DateTime dt)
         {
-            builder.Append(new DateTimeOffset(dt));
+            builder.Append(dt);
         }
         else
         {

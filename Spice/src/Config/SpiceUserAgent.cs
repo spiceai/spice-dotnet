@@ -22,7 +22,7 @@ SOFTWARE.
 
 namespace Spice.Config;
 
-public static class SpiceUserAgent
+internal static class SpiceUserAgent
 {
     public static string agent()
     {
