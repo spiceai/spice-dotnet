@@ -107,6 +107,26 @@ public class SignInStatusTest
     }
 
     [Test]
+    public void ASignInTheRuntimeNeverAnswers_IsBounded()
+    {
+        using var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        silent.Start();
+        var port = ((System.Net.IPEndPoint)silent.LocalEndpoint).Port;
+        var before = SpiceFlightClient.SignInTimeout;
+        SpiceFlightClient.SignInTimeout = TimeSpan.FromMilliseconds(300);
+        try
+        {
+            var thrown = Assert.Throws<SpiceException>(() => SignIn($"http://127.0.0.1:{port}").Dispose());
+
+            Assert.That(thrown!.Status, Is.EqualTo(SpiceStatus.DeadlineExceeded));
+        }
+        finally
+        {
+            SpiceFlightClient.SignInTimeout = before;
+        }
+    }
+
+    [Test]
     public async Task ATokenInTheTrailers_IsAccepted()
     {
         var state = new ServerState { Result = ResultKind.Fixed, Handshake = HandshakeKind.TokenInTrailers };
