@@ -64,10 +64,11 @@ internal static class RetryPolicyFactory
     }
 
     /// <summary>
-    /// Default retry logging action.
+    /// Default retry logging action. Writes a warning to <see cref="System.Diagnostics.Trace"/>,
+    /// so the application decides where it goes; standard output belongs to the application.
     /// </summary>
     public static void LogRetry(string clientType, Exception exception, TimeSpan timespan, int retryAttempt)
     {
-        Console.WriteLine($"{clientType} request failed. Waiting {timespan} before next retry. Retry attempt {retryAttempt}. Error: {exception.Message}");
+        System.Diagnostics.Trace.TraceWarning($"{clientType} request failed. Waiting {timespan} before next retry. Retry attempt {retryAttempt}. Error: {exception.Message}");
     }
 }
