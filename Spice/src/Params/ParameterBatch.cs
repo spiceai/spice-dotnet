@@ -240,8 +240,9 @@ internal static class ParameterBatch
         }
         else if (value is int daysSinceEpoch)
         {
-            var dt = new DateTime(1970, 1, 1).AddDays(daysSinceEpoch);
-            builder.Append(dt);
+            // Arrow dates reach past the years a DateTime holds: bind the count itself.
+            var days = new ArrowBuffer.Builder<int>(1).Append(daysSinceEpoch).Build();
+            return new Date32Array(days, ArrowBuffer.Empty, length: 1, nullCount: 0, offset: 0);
         }
         else if (value is DateTime dt)
         {
@@ -269,8 +270,21 @@ internal static class ParameterBatch
         }
         else if (value is long msSinceEpoch)
         {
-            var dto = DateTimeOffset.FromUnixTimeMilliseconds(msSinceEpoch);
-            builder.Append(dto);
+            // A Date64 is a whole number of days, so the count is floored to its day, without
+            // going through DateTimeOffset: Arrow dates reach past the years it holds.
+            const long millisecondsPerDay = 86_400_000L;
+            var remainder = msSinceEpoch % millisecondsPerDay;
+            if (remainder < 0)
+            {
+                remainder += millisecondsPerDay;
+            }
+            if (msSinceEpoch < long.MinValue + remainder)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value), msSinceEpoch, "The day of this Date64 value starts before the smallest Int64.");
+            }
+            var milliseconds = new ArrowBuffer.Builder<long>(1).Append(msSinceEpoch - remainder).Build();
+            return new Date64Array(milliseconds, ArrowBuffer.Empty, length: 1, nullCount: 0, offset: 0);
         }
         else if (value is DateTime dt)
         {
