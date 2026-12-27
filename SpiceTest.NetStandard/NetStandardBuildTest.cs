@@ -231,6 +231,50 @@ public class NetStandardBuildTest
         Assert.Throws<NotSupportedException>(() => builder.Build());
     }
 
+    // A path that names no file is rejected where it is given, before Build() has the chance
+    // to refuse the setting as one this build cannot apply.
+    [Test]
+    public void ACertificatePathThatIsNull_IsRejectedByTheBuilder()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => new SpiceClientBuilder().WithTlsRootCertificate(null!), Throws.ArgumentNullException);
+            Assert.That(() => new SpiceClientBuilder().WithTlsClientCertificate(null!, null!), Throws.ArgumentNullException);
+            Assert.That(() => new SpiceClientBuilder().WithTlsRootCertificate(" "), Throws.ArgumentException);
+        });
+    }
+
+    [Test]
+    public async Task EachBuild_ReturnsAClientOfItsOwn()
+    {
+        var state = new ServerState { Result = ResultKind.Fixed };
+        await using var app = await StartServerAsync(state);
+        var builder = new SpiceClientBuilder().WithFlightAddress(FlightAddress(app)).WithMaxRetries(0);
+
+        var first = builder.Build();
+        using var second = builder.Build();
+        first.Dispose();
+
+        Assert.That(second, Is.Not.SameAs(first));
+        using var reader = await second.SqlAsync("SELECT 1");
+        Assert.That(state.Calls.Count(call => call.Rpc == DoGetRpc), Is.EqualTo(1));
+    }
+
+    // The HTTP address was not set, and its default has no TLS: with a Flight address that has
+    // TLS, a call to it is refused instead of carrying the key in plaintext.
+    [Test]
+    public void AFlightAddressWithTls_AndNoHttpAddress_RefusesHttpCalls()
+    {
+        using var client = new SpiceClientBuilder()
+            .WithFlightAddress("grpc+tls://127.0.0.1:50051")
+            .WithApiKey("plain-key")
+            .Build();
+
+        var thrown = Assert.ThrowsAsync<InvalidOperationException>(async () => await client.IsSpiceReadyAsync());
+
+        Assert.That(thrown!.Message, Does.Contain("WithHttpAddress"));
+    }
+
     [Test]
     public async Task OverTls_AServerWithAPrivateRootIsNotTrusted()
     {

@@ -56,6 +56,11 @@ internal static class FlightSqlTestServer
     internal const string DoGetRpc = "DoGet";
     internal const string HandshakeRpc = "Handshake";
 
+    // Points in a call at which it has sent its answer and is not over yet. A test names one in
+    // ServerState.Failures or ServerState.Holds to fail the call there, or to keep it open.
+    internal const string CreatePreparedStatementAnswered = "DoAction:CreatePreparedStatement:answered";
+    internal const string DoPutAnswered = "DoPut:answered";
+
     /// <summary>The session token the server hands out when a client signs in.</summary>
     internal const string SessionToken = "Bearer session-token";
 
@@ -88,6 +93,15 @@ internal static class FlightSqlTestServer
 
         /// <summary>Fail the named call with this status as soon as it arrives.</summary>
         public ConcurrentDictionary<string, Status> Failures { get; } = new();
+
+        /// <summary>Never answer the named call: keep it open until the client goes away.</summary>
+        public ConcurrentDictionary<string, bool> Holds { get; } = new();
+
+        /// <summary>The held calls that the client cancelled.</summary>
+        public ConcurrentQueue<string> CancelledCalls { get; } = new();
+
+        /// <summary>The points after an answer that a call has reached.</summary>
+        public ConcurrentQueue<string> Answered { get; } = new();
 
         /// <summary>Send one batch of the result, then fail the stream with this status.</summary>
         public Status? FailAfterFirstBatch { get; init; }
@@ -248,6 +262,37 @@ internal static class FlightSqlTestServer
             }
         }
 
+        /// <summary>Keeps the call open, if the test asked for that, and records that the client cancelled it.</summary>
+        private async Task HoldAsync(string rpc, ServerCallContext context)
+        {
+            if (!_state.Holds.ContainsKey(rpc))
+            {
+                return;
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, context.CancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                _state.CancelledCalls.Enqueue(rpc);
+                throw;
+            }
+        }
+
+        /// <summary>The call has sent its answer: fails it now, or keeps it open, if the test asked for that.</summary>
+        private async Task AfterAnswerAsync(string point, ServerCallContext context)
+        {
+            _state.Answered.Enqueue(point);
+            if (_state.Failures.TryGetValue(point, out var failure))
+            {
+                throw new RpcException(failure);
+            }
+
+            await HoldAsync(point, context).ConfigureAwait(false);
+        }
+
         private static ByteString HandleMessage(string handle)
         {
             // A message whose only field is `bytes prepared_statement_handle = 1`.
@@ -319,6 +364,7 @@ internal static class FlightSqlTestServer
             switch (request.Type)
             {
                 case "CreatePreparedStatement":
+                    await HoldAsync(CreatePreparedStatement, context).ConfigureAwait(false);
                     var create = Any.Parser.ParseFrom(request.Body);
                     if (create.TypeUrl != TypeUrlPrefix + "ActionCreatePreparedStatementRequest")
                     {
@@ -340,6 +386,7 @@ internal static class FlightSqlTestServer
                         Value = HandleMessage(FirstHandle),
                     };
                     await responseStream.WriteAsync(new FlightResult(result.ToByteString())).ConfigureAwait(false);
+                    await AfterAnswerAsync(CreatePreparedStatementAnswered, context).ConfigureAwait(false);
                     break;
                 case "ClosePreparedStatement":
                     _state.ClosedHandles.Enqueue(ReadHandle(request.Body, "ActionClosePreparedStatementRequest"));
@@ -364,6 +411,7 @@ internal static class FlightSqlTestServer
             IAsyncStreamWriter<FlightPutResult> responseStream, ServerCallContext context)
         {
             Begin(DoPutRpc, context);
+            await HoldAsync(DoPutRpc, context).ConfigureAwait(false);
             var descriptor = await requestStream.FlightDescriptor.ConfigureAwait(false);
             var handle = ReadHandle(descriptor.Command, "CommandPreparedStatementQuery");
             if (handle != FirstHandle)
@@ -379,6 +427,7 @@ internal static class FlightSqlTestServer
             if (_state.ReturnUpdatedHandle)
             {
                 await responseStream.WriteAsync(new FlightPutResult(HandleMessage(UpdatedHandle))).ConfigureAwait(false);
+                await AfterAnswerAsync(DoPutAnswered, context).ConfigureAwait(false);
             }
         }
 
@@ -406,9 +455,10 @@ internal static class FlightSqlTestServer
             }
         }
 
-        public override Task<FlightInfo> GetFlightInfo(FlightDescriptor request, ServerCallContext context)
+        public override async Task<FlightInfo> GetFlightInfo(FlightDescriptor request, ServerCallContext context)
         {
             Begin(GetFlightInfoRpc, context);
+            await HoldAsync(GetFlightInfoRpc, context).ConfigureAwait(false);
             var handle = TryReadHandle(request.Command, "CommandPreparedStatementQuery");
             Schema schema;
             if (handle == null)
@@ -437,13 +487,14 @@ internal static class FlightSqlTestServer
             var endpoints = _state.NoEndpoints
                 ? System.Array.Empty<FlightEndpoint>()
                 : new[] { new FlightEndpoint(new FlightTicket("result"), System.Array.Empty<FlightLocation>()) };
-            return Task.FromResult(new FlightInfo(schema, request, endpoints, -1, -1));
+            return new FlightInfo(schema, request, endpoints, -1, -1);
         }
 
         public override async Task DoGet(FlightTicket ticket, FlightServerRecordBatchStreamWriter responseStream,
             ServerCallContext context)
         {
             Begin(DoGetRpc, context);
+            await HoldAsync(DoGetRpc, context).ConfigureAwait(false);
             if (_state.EmptyResultStream)
             {
                 return;

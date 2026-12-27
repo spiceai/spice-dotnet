@@ -30,7 +30,7 @@ using static SpiceTest.FlightSqlTestServer;
 namespace SpiceTest;
 
 /// <summary>
-/// The reader that <see cref="SpiceClient.SqlAsync"/> and <see cref="SpiceClient.SqlWithParamsAsync"/>
+/// The reader that <see cref="SpiceClient.SqlAsync"/> and <see cref="SpiceClient.SqlWithParamsAsync(string, object[])"/>
 /// return: one SDK type for both, read with <c>await foreach</c> or batch by batch.
 /// </summary>
 [TestFixture]
@@ -62,13 +62,15 @@ public class QueryResultReaderTest
     [Test]
     public void BothQueryMethods_DeclareTheReader()
     {
-        var sql = typeof(SpiceClient).GetMethod(nameof(SpiceClient.SqlAsync))!;
-        var sqlWithParams = typeof(SpiceClient).GetMethod(nameof(SpiceClient.SqlWithParamsAsync))!;
+        var sql = typeof(SpiceClient).GetMethods().Where(method => method.Name == nameof(SpiceClient.SqlAsync)).ToArray();
+        var sqlWithParams = typeof(SpiceClient).GetMethods()
+            .Where(method => method.Name == nameof(SpiceClient.SqlWithParamsAsync)).ToArray();
 
         Assert.Multiple(() =>
         {
-            Assert.That(sql.ReturnType, Is.EqualTo(typeof(Task<QueryResultReader>)));
-            Assert.That(sqlWithParams.ReturnType, Is.EqualTo(typeof(Task<QueryResultReader>)));
+            Assert.That(sql, Has.Length.EqualTo(1));
+            Assert.That(sqlWithParams, Has.Length.EqualTo(2));
+            Assert.That(sql.Concat(sqlWithParams).Select(method => method.ReturnType), Is.All.EqualTo(typeof(Task<QueryResultReader>)));
         });
     }
 
@@ -200,6 +202,195 @@ public class QueryResultReaderTest
             await WaitForAsync(() => !state.ClosedHandles.IsEmpty);
             await Task.Delay(200);
             Assert.That(state.ClosedHandles, Has.Count.EqualTo(1), "the prepared statement is closed once");
+        }
+    }
+
+    // A reader can be disposed by the code that reads it and, at the same moment, by whatever
+    // gives up on it: a timeout, a cancellation callback, a shutdown. It ends once all the same.
+    // The threads spin until they are released together, so that their calls overlap.
+    [Test]
+    public async Task DisposedFromSeveralThreadsAtOnce_ClosesThePreparedStatementOnce()
+    {
+        const int Rounds = 100;
+        const int Threads = 4;
+
+        var state = new ServerState { Result = ResultKind.Fixed };
+        await using var app = await StartServerAsync(state);
+        using var client = ClientFor(app);
+
+        for (var round = 0; round < Rounds; round++)
+        {
+            var reader = await client.SqlWithParamsAsync("SELECT $1", 1L);
+            var waiting = 0;
+            var release = false;
+            var threads = Enumerable.Range(0, Threads)
+                .Select(_ => new Thread(() =>
+                {
+                    Interlocked.Increment(ref waiting);
+                    while (!Volatile.Read(ref release))
+                    {
+                        Thread.SpinWait(1);
+                    }
+
+                    reader.Dispose();
+                }))
+                .ToArray();
+
+            foreach (var thread in threads)
+            {
+                thread.Start();
+            }
+
+            while (Volatile.Read(ref waiting) < Threads)
+            {
+                Thread.SpinWait(1);
+            }
+
+            Volatile.Write(ref release, true);
+            foreach (var thread in threads)
+            {
+                thread.Join();
+            }
+        }
+
+        await WaitForAsync(() => state.ClosedHandles.Count >= Rounds);
+        await Task.Delay(500);
+
+        Assert.That(state.ClosedHandles, Has.Count.EqualTo(Rounds), "one close for each statement");
+    }
+
+    // A batch that was read belongs to the caller, whichever method produced the reader. For a
+    // result that was fetched whole, the reader releases what the caller did not take.
+    [Test]
+    public async Task AFetchedResult_LeavesTheBatchesThatWereReadToTheCaller_AndReleasesTheRestOnDispose()
+    {
+        var schema = new Schema.Builder().Build();
+        var batches = new[] { new TrackedBatch(schema), new TrackedBatch(schema), new TrackedBatch(schema) };
+        var reader = new QueryResultReader(schema, batches);
+
+        var first = await reader.ReadNextRecordBatchAsync();
+        reader.Dispose();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first, Is.SameAs(batches[0]));
+            Assert.That(batches.Select(batch => batch.Disposed), Is.EqualTo(OnlyTheFirstIsLeft));
+        });
+    }
+
+    private static readonly bool[] OnlyTheFirstIsLeft = { false, true, true };
+
+    // A fetched result is read from memory, and its reader can be disposed by one thread while
+    // another reads it. Each batch is then handed out or released, never both.
+    [Test]
+    public void AFetchedResult_ReadAndDisposedAtOnce_HandsOutOrReleasesEachBatch()
+    {
+        const int Rounds = 2000;
+        const int Batches = 256;
+        var schema = new Schema.Builder().Build();
+        var broken = new List<string>();
+
+        for (var round = 0; round < Rounds && broken.Count == 0; round++)
+        {
+            var batches = Enumerable.Range(0, Batches).Select(_ => new TrackedBatch(schema)).ToArray();
+            var reader = new QueryResultReader(schema, batches);
+            var read = new List<RecordBatch>();
+            Exception? failure = null;
+            var waiting = 0;
+            var release = false;
+            var head = round % 200;
+
+            void Run(Action body)
+            {
+                Interlocked.Increment(ref waiting);
+                while (!Volatile.Read(ref release))
+                {
+                    Thread.SpinWait(1);
+                }
+
+                try
+                {
+                    body();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                }
+            }
+
+            var reading = new Thread(() => Run(() =>
+            {
+                while (reader.ReadNextRecordBatchAsync().AsTask().GetAwaiter().GetResult() is { } batch)
+                {
+                    read.Add(batch);
+                }
+            }));
+            var disposing = new Thread(() => Run(() =>
+            {
+                Thread.SpinWait(head);
+                reader.Dispose();
+            }));
+
+            reading.Start();
+            disposing.Start();
+            while (Volatile.Read(ref waiting) < 2)
+            {
+                Thread.SpinWait(1);
+            }
+
+            Volatile.Write(ref release, true);
+            reading.Join();
+            disposing.Join();
+
+            if (failure != null)
+            {
+                broken.Add($"round {round}: {failure.GetType().Name}: {failure.Message}");
+            }
+
+            var handedOut = new HashSet<RecordBatch>(read);
+            if (handedOut.Count != read.Count)
+            {
+                broken.Add($"round {round}: a batch was handed out twice");
+            }
+
+            foreach (var batch in batches)
+            {
+                var expected = handedOut.Contains(batch) ? 0 : 1;
+                if (batch.Disposals != expected)
+                {
+                    broken.Add($"round {round}: a batch that was {(expected == 0 ? "handed out" : "not handed out")} was released {batch.Disposals} time(s)");
+                    break;
+                }
+            }
+        }
+
+        Assert.That(broken, Is.Empty);
+    }
+
+    private sealed class TrackedBatch : RecordBatch
+    {
+        public TrackedBatch(Schema schema)
+            : base(schema, System.Array.Empty<IArrowArray>(), 0)
+        {
+        }
+
+        private int _disposals;
+
+        public int Disposals => Volatile.Read(ref _disposals);
+
+        public bool Disposed => Disposals > 0;
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Interlocked.Increment(ref _disposals);
+            }
+
+            base.Dispose(disposing);
         }
     }
 }

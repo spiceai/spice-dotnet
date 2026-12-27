@@ -243,19 +243,26 @@ public class MtlsTest
         });
     }
 
+    // The builder rejects a certificate or key path that names no file, so a client cannot get
+    // one without the other through it. The client checks the pair all the same.
     [Test]
     public void Test_Build_ThrowsWhenClientKeyFileMissingButCertFileProvided()
     {
         using var pki = new TestPki();
+        var builder = new SpiceClientBuilder();
 
-        var ex = Assert.Throws<InvalidOperationException>(() =>
+        var rejected = Assert.Throws<ArgumentException>(() => builder.WithTlsClientCertificate(pki.ClientCertFile, ""));
+        var unpaired = Assert.Throws<InvalidOperationException>(() =>
         {
-            using var client = new SpiceClientBuilder()
-                .WithTlsClientCertificate(pki.ClientCertFile, "")
-                .Build();
+            using var client = new SpiceClient { TlsClientCertFile = pki.ClientCertFile, UseTls = true };
+            client.Init();
         });
 
-        Assert.That(ex!.Message, Does.Contain("TlsClientKeyFile"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(rejected!.ParamName, Is.EqualTo("keyFile"));
+            Assert.That(unpaired!.Message, Does.Contain("TlsClientKeyFile"));
+        });
     }
 
     [Test]

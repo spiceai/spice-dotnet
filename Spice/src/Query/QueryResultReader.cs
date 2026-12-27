@@ -27,9 +27,10 @@ using Apache.Arrow.Ipc;
 namespace Spice.Query;
 
 /// <summary>
-/// Reads the result of a query: its schema, and its record batches as they arrive from the
-/// runtime. <see cref="SpiceClient.SqlAsync"/> and <see cref="SpiceClient.SqlWithParamsAsync"/>
-/// return it.
+/// Reads the result of a query: its schema, and its record batches. <see cref="SpiceClient.SqlAsync"/>
+/// and <see cref="SpiceClient.SqlWithParamsAsync(string, object[])"/> return it over a result
+/// that arrives from the runtime as it is read, and <see cref="AsyncQuery.GetResultsAsync"/>
+/// over a result that has already been fetched.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -39,20 +40,22 @@ namespace Spice.Query;
 /// </para>
 /// <para>
 /// A read that fails throws <see cref="Spice.Errors.SpiceException"/>. Cancelling the token of a
-/// read throws <see cref="OperationCanceledException"/> and ends the result: it cannot be read
-/// further.
+/// read throws <see cref="OperationCanceledException"/>, and when the read was waiting for the
+/// runtime it also ends the result: it cannot be read further.
 /// </para>
 /// <para>
 /// Dispose the reader when done with it. That ends the query on the runtime if it is still
-/// running, and for a parameterized query closes its prepared statement.
+/// running, and for a parameterized query closes its prepared statement. For the result of an
+/// asynchronous query it releases the batches that were not read.
 /// </para>
 /// </remarks>
 public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<RecordBatch>
 {
-    private readonly FlightRecordBatchStreamingCall _call;
-    private readonly CancellationTokenSource _callCancellation;
+    private readonly FlightRecordBatchStreamingCall? _call;
+    private readonly CancellationTokenSource? _callCancellation;
     private readonly Action? _onDispose;
-    private bool _disposed;
+    private readonly Queue<RecordBatch>? _fetched;
+    private int _disposed;
 
     /// <param name="call">The call that streams the result</param>
     /// <param name="callCancellation">The source of the token the call was started with</param>
@@ -66,6 +69,14 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
         _callCancellation = callCancellation;
         Schema = schema;
         _onDispose = onDispose;
+    }
+
+    /// <param name="schema">The schema of the result</param>
+    /// <param name="batches">The whole result, already fetched; the reader takes ownership of the batches</param>
+    internal QueryResultReader(Schema schema, IEnumerable<RecordBatch> batches)
+    {
+        Schema = schema;
+        _fetched = new Queue<RecordBatch>(batches);
     }
 
     /// <summary>
@@ -84,19 +95,26 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
     /// <exception cref="System.ObjectDisposedException">Thrown when the stream has been disposed</exception>
     public async ValueTask<RecordBatch?> ReadNextRecordBatchAsync(CancellationToken cancellationToken = default)
     {
-#if NET8_0_OR_GREATER
-        ObjectDisposedException.ThrowIf(_disposed, this);
-#else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
-#endif
+        ThrowIfDisposed();
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (_fetched != null)
+        {
+            // Dispose releases what is left under the same lock, so a batch is handed out or
+            // released, never both.
+            lock (_fetched)
+            {
+                ThrowIfDisposed();
+                return _fetched.Count > 0 ? _fetched.Dequeue() : null;
+            }
+        }
 
         // The Flight reader does not watch the token while it waits for the next batch, so a
         // cancelled token ends the read by cancelling the call.
         using var registration = cancellationToken.Register(CancelCall, _callCancellation);
         try
         {
-            return await _call.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false)
+            return await _call!.ResponseStream.MoveNext(cancellationToken).ConfigureAwait(false)
                 ? _call.ResponseStream.Current
                 : null;
         }
@@ -106,6 +124,15 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
             // Report the caller's token, not the one the call was started with.
             throw new OperationCanceledException(ex.Message, ex.InnerException, cancellationToken);
         }
+    }
+
+    private void ThrowIfDisposed()
+    {
+#if NET8_0_OR_GREATER
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+#else
+        if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(GetType().FullName);
+#endif
     }
 
     /// <summary>
@@ -139,15 +166,26 @@ public sealed class QueryResultReader : IArrowArrayStream, IAsyncEnumerable<Reco
 
     /// <summary>
     /// Ends the stream. A query that is still running on the runtime is cancelled, and the
-    /// prepared statement of a parameterized query is closed.
+    /// prepared statement of a parameterized query is closed. The batches of an asynchronous
+    /// query's result that were not read are released.
     /// </summary>
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
-        _call.Dispose();
-        _callCancellation.Dispose();
+        if (_fetched != null)
+        {
+            lock (_fetched)
+            {
+                while (_fetched.Count > 0)
+                {
+                    _fetched.Dequeue().Dispose();
+                }
+            }
+        }
+
+        _call?.Dispose();
+        _callCancellation?.Dispose();
         _onDispose?.Invoke();
     }
 }

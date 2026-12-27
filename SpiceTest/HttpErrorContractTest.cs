@@ -44,7 +44,7 @@ public class HttpErrorContractTest
 
     private static readonly (string Name, Func<SpiceHttpClient, CancellationToken, Task> Call)[] Methods =
     {
-        ("RefreshDatasetAsync", (client, _) => client.RefreshDatasetAsync("orders")),
+        ("RefreshDatasetAsync", (client, token) => client.RefreshDatasetAsync("orders", token)),
         ("GetRuntimeStatusAsync", (client, token) => client.GetRuntimeStatusAsync(token)),
         ("SearchAsync", (client, token) => client.SearchAsync(new SearchRequest("text"), token)),
         ("ListActiveQueriesAsync", (client, token) => client.ListActiveQueriesAsync(token)),
@@ -163,11 +163,6 @@ public class HttpErrorContractTest
     [TestCaseSource(nameof(MethodNames))]
     public void CancellingTheToken_ThrowsOperationCanceled(string method)
     {
-        if (method == "RefreshDatasetAsync")
-        {
-            Assert.Ignore("RefreshDatasetAsync takes no cancellation token.");
-        }
-
         using var runtime = new FakeRuntime(async (_, token) =>
         {
             await Task.Delay(Timeout.Infinite, token);

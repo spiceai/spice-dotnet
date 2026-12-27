@@ -203,6 +203,79 @@ public class AsyncQueryTest
     }
 
     [Test]
+    public async Task Test_GetResultsAsync_SeveralChunks_AreReadInOrder_WithAwaitForeach()
+    {
+        var chunks = new[] { BuildInt64Chunk("n", new long[] { 1, 2, 3 }), BuildInt64Chunk("n", new long[] { 4, 5 }) };
+
+        await using var server = await AsyncQueryTestServer.StartAsync();
+        server.On(AsyncQueryActions.Submit, _ => """{"query_id":"q-6","status":"PENDING"}""");
+        server.On(AsyncQueryActions.GetStatus, _ =>
+            """{"query_id":"q-6","status":"SUCCEEDED","result":{"total_row_count":5,"total_chunk_count":2}}""");
+        server.OnBytes(AsyncQueryActions.GetResult, body =>
+        {
+            using var request = JsonDocument.Parse(body);
+            return chunks[request.RootElement.GetProperty("chunk_index").GetInt32()];
+        });
+
+        using var client = server.BuildClient();
+        var query = await client.QueryAsync("SELECT n FROM t");
+
+        using QueryResultReader reader = await query.GetResultsAsync();
+        var values = new List<long?>();
+        await foreach (var batch in reader)
+        {
+            using (batch)
+            {
+                var column = (Int64Array)batch.Column(0);
+                values.AddRange(Enumerable.Range(0, batch.Length).Select(column.GetValue));
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reader.Schema.GetFieldByIndex(0).Name, Is.EqualTo("n"));
+            Assert.That(values, Is.EqualTo(new long?[] { 1, 2, 3, 4, 5 }));
+        });
+    }
+
+    // What the reader promises for a streamed result holds for a fetched one.
+    [Test]
+    public async Task Test_GetResultsAsync_TheReader_KeepsTheReaderContract()
+    {
+        var chunk = BuildInt64Chunk("n", new long[] { 1, 2, 3 });
+
+        await using var server = await AsyncQueryTestServer.StartAsync();
+        server.On(AsyncQueryActions.Submit, _ => """{"query_id":"q-7","status":"PENDING"}""");
+        server.On(AsyncQueryActions.GetStatus, _ =>
+            """{"query_id":"q-7","status":"SUCCEEDED","result":{"total_row_count":3,"total_chunk_count":1}}""");
+        server.OnBytes(AsyncQueryActions.GetResult, _ => chunk);
+
+        using var client = server.BuildClient();
+        var query = await client.QueryAsync("SELECT n FROM t");
+        var reader = await query.GetResultsAsync();
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var cancelled = Assert.CatchAsync<OperationCanceledException>(
+            async () => await reader.ReadNextRecordBatchAsync(cancellation.Token));
+
+        using (var batch = await reader.ReadNextRecordBatchAsync())
+        {
+            Assert.Multiple(() =>
+            {
+                Assert.That(cancelled!.CancellationToken, Is.EqualTo(cancellation.Token));
+                Assert.That(batch, Is.Not.Null, "a read that was cancelled before it started takes nothing from the result");
+                Assert.That(batch!.Length, Is.EqualTo(3));
+            });
+        }
+
+        reader.Dispose();
+        reader.Dispose();
+
+        Assert.ThrowsAsync<ObjectDisposedException>(async () => await reader.ReadNextRecordBatchAsync());
+    }
+
+    [Test]
     public async Task Test_GetResultsAsync_FailedQuery_SurfacesRuntimeError()
     {
         await using var server = await AsyncQueryTestServer.StartAsync();

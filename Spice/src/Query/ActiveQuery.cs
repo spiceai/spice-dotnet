@@ -29,11 +29,11 @@ namespace Spice.Query;
 /// </summary>
 /// <remarks>
 /// Synchronous queries are the ones started by <see cref="SpiceClient.SqlAsync"/>,
-/// <see cref="SpiceClient.SqlWithParamsAsync"/>, FlightSQL, NSQL, and search. The runtime does not
+/// <see cref="SpiceClient.SqlWithParamsAsync(string, object[])"/>, FlightSQL, NSQL, and search. The runtime does not
 /// return a query's ID to the client that submitted it, so <see cref="SpiceClient.ListActiveQueriesAsync"/>
 /// is how to find the ID that <see cref="SpiceClient.CancelActiveQueryAsync"/> needs.
 /// </remarks>
-public class ActiveQuery
+public sealed class ActiveQuery
 {
     /// <summary>
     /// The ID the runtime assigned to this query. Pass this to
