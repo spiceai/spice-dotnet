@@ -173,6 +173,8 @@ internal class SpiceFlightClient : IDisposable
         
         options.HttpClient = new HttpClient(new UserAgentHandler(sdkUserAgent, messageHandler))
         {
+            // HttpClient's default of 100 seconds would end a call the runtime is slow to answer.
+            Timeout = System.Threading.Timeout.InfiniteTimeSpan,
             DefaultRequestHeaders =
             {
                 Authorization = bearerAuth
