@@ -41,12 +41,24 @@ namespace SpiceTest;
 /// </summary>
 [TestFixture]
 [NonParallelizable]
-[Category("Slow")]
 public class FlightSlowAnswerTest
 {
     private static readonly TimeSpan AnswerDelay = TimeSpan.FromSeconds(105);
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void KeyedChannel_HasNoHttpClientTimeout(bool bearerAuth)
+    {
+        var options = Spice.Flight.SpiceFlightClient.GetGrpcChannelOptions(
+            bearerAuth ? null : "app", "plain-key", null, false, bearerAuth: bearerAuth);
+
+        Assert.That(options.HttpClient, Is.Not.Null);
+        Assert.That(options.HttpClient!.Timeout, Is.EqualTo(Timeout.InfiniteTimeSpan));
+    }
+
     [Test]
+    [Explicit("Waits 105 seconds for the answer.")]
+    [Category("Slow")]
     public async Task SqlAsync_WaitsForAnAnswerThatTakesLongerThan100Seconds_WithAndWithoutAnApiKey()
     {
         await using var app = await StartServerAsync();

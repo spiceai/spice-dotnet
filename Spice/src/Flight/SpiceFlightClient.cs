@@ -74,7 +74,7 @@ internal class SpiceFlightClient : IDisposable
     /// </summary>
     internal static TimeSpan SignInCompletionTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    private static GrpcChannelOptions GetGrpcChannelOptions(string? appId, string? apiKey, string? userAgent, bool useTls, string? tlsClientCertFile = null, string? tlsClientKeyFile = null, string? tlsRootCertFile = null, bool bearerAuth = false)
+    internal static GrpcChannelOptions GetGrpcChannelOptions(string? appId, string? apiKey, string? userAgent, bool useTls, string? tlsClientCertFile = null, string? tlsClientKeyFile = null, string? tlsRootCertFile = null, bool bearerAuth = false)
     {
         var options = new GrpcChannelOptions { MaxReceiveMessageSize = MaxReceiveMessageSize };
         var sdkUserAgent = UserAgentHelper.BuildUserAgent(userAgent);
