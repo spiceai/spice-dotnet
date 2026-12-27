@@ -80,9 +80,10 @@ public class DateParamRangeTest
         Assert.That(BindDate64(Param.Date64(milliseconds)), Is.EqualTo(expected));
     }
 
-    [Test]
-    public void Date64_RefusesACountWhoseDayStartsBelowInt64()
+    [TestCase(long.MinValue)]
+    [TestCase(-106751991167L * MillisecondsPerDay - 1L)]
+    public void Date64_RefusesACountWhoseDayStartsBelowInt64(long milliseconds)
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => BindDate64(Param.Date64(long.MinValue)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => BindDate64(Param.Date64(milliseconds)));
     }
 }
