@@ -389,6 +389,24 @@ public class TlsAddressConsistencyTest
         Assert.That(state.Calls.Count(c => c.Rpc == DoGetRpc), Is.EqualTo(1));
     }
 
+    // WithTls(false) takes back WithTls(). A certificate still asks for TLS.
+    [TestCase("WithTlsRootCertificate")]
+    [TestCase("WithTlsClientCertificate")]
+    public void WithTlsFalse_AfterACertificate_StillAsksForTls(string setting)
+    {
+        using var pki = new TestPki();
+        var builder = Apply(new SpiceClientBuilder().WithFlightAddress("grpc://127.0.0.1:50051"), setting, pki)
+            .WithTls(false);
+
+        var thrown = Assert.Throws<InvalidOperationException>(() => builder.Build().Dispose());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.Message, Does.Contain("grpc://127.0.0.1:50051"));
+            Assert.That(thrown.Message, Does.Contain("TLS"));
+        });
+    }
+
     [Test]
     public void PlaintextAddresses_WithoutAnyTlsSetting_Build()
     {
