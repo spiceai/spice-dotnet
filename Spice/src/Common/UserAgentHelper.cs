@@ -39,4 +39,22 @@ internal static class UserAgentHelper
             ? sdkAgent
             : $"{customUserAgent} {sdkAgent}";
     }
+
+    /// <summary>
+    /// Reports whether a user agent can be sent in a header: printable ASCII characters and
+    /// spaces only. The transports send the value as it is, so a line break in it would end the header.
+    /// </summary>
+    /// <param name="userAgent">The user agent to check.</param>
+    public static bool CanBeSent(string userAgent)
+    {
+        foreach (var c in userAgent)
+        {
+            if (c < ' ' || c > '~')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 }
