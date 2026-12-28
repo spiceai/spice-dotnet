@@ -20,6 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+using System.Globalization;
+using System.Numerics;
 using Apache.Arrow;
 using Apache.Arrow.Arrays;
 using Apache.Arrow.Ipc;
@@ -362,30 +364,79 @@ internal static class ParameterBatch
 
     private static Decimal128Array CreateDecimal128Array(object? value, Decimal128Type type)
     {
-        var builder = new Decimal128Array.Builder(type);
-        if (value is decimal dec)
+        if (value is not decimal dec)
         {
-            builder.Append(dec);
+            return new Decimal128Array.Builder(type).AppendNull().Build();
         }
-        else
-        {
-            builder.AppendNull();
-        }
-        return builder.Build();
+        return new Decimal128Array(DecimalData(dec, type));
     }
 
     private static Decimal256Array CreateDecimal256Array(object? value, Decimal256Type type)
     {
-        var builder = new Decimal256Array.Builder(type);
-        if (value is decimal dec)
+        if (value is not decimal dec)
         {
-            builder.Append(dec);
+            return new Decimal256Array.Builder(type).AppendNull().Build();
         }
-        else
+        return new Decimal256Array(DecimalData(dec, type));
+    }
+
+    /// <summary>
+    /// One decimal as the integer that, divided by ten to the type's scale, equals the value.
+    /// </summary>
+    /// <remarks>
+    /// The Arrow builders refuse a <see cref="decimal"/> whose own scale is above the type's even
+    /// when the extra digits are zeros, and check the precision before they apply the scale, and
+    /// for positive values only.
+    /// </remarks>
+    private static ArrayData DecimalData(decimal value, FixedSizeBinaryType type)
+    {
+        var (name, precision, scale) = type switch
         {
-            builder.AppendNull();
+            Decimal128Type d128 => ("Decimal128", d128.Precision, d128.Scale),
+            Decimal256Type d256 => ("Decimal256", d256.Precision, d256.Scale),
+            _ => throw new ArgumentException($"Unsupported Arrow type: {type.GetType().Name}"),
+        };
+        var text = value.ToString(CultureInfo.InvariantCulture);
+
+        var bits = decimal.GetBits(value);
+        var unscaled = ((BigInteger)(uint)bits[2] << 64) | ((BigInteger)(uint)bits[1] << 32) | (uint)bits[0];
+        if (bits[3] < 0)
+        {
+            unscaled = -unscaled;
         }
-        return builder.Build();
+
+        var shift = scale - ((bits[3] >> 16) & 0xFF);
+        var remainder = BigInteger.Zero;
+        unscaled = shift >= 0
+            ? unscaled * BigInteger.Pow(10, shift)
+            : BigInteger.DivRem(unscaled, BigInteger.Pow(10, -shift), out remainder);
+        if (!remainder.IsZero)
+        {
+            throw new ArgumentException(
+                $"{text} cannot be bound as {name}({precision}, {scale}): it has more than {scale} fractional digits. " +
+                "Round the value, or use a type with a larger scale.",
+                nameof(value));
+        }
+
+        var bytes = unscaled.ToByteArray();
+        if (BigInteger.Abs(unscaled) >= BigInteger.Pow(10, precision) || bytes.Length > type.ByteWidth)
+        {
+            throw new ArgumentException(
+                $"{text} cannot be bound as {name}({precision}, {scale}): at that scale it has more than {precision} digits. " +
+                "Use a type with a larger precision or a smaller scale.",
+                nameof(value));
+        }
+
+        var buffer = new byte[type.ByteWidth];
+        if (unscaled.Sign < 0)
+        {
+            for (var i = bytes.Length; i < buffer.Length; i++)
+            {
+                buffer[i] = 0xFF;
+            }
+        }
+        bytes.CopyTo(buffer, 0);
+        return new ArrayData(type, length: 1, nullCount: 0, offset: 0, new[] { ArrowBuffer.Empty, new ArrowBuffer(buffer) });
     }
 
     private static FixedSizeBinaryArray CreateFixedSizeBinaryArray(object? value, FixedSizeBinaryType type)
