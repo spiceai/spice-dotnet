@@ -120,7 +120,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
             httpClient.DefaultRequestHeaders.Add("X-API-Key", apiKey);
         }
 
-        httpClient.DefaultRequestHeaders.Add("User-Agent", UserAgentHelper.BuildUserAgent(userAgent));
+        // Sent as it is, as on Flight calls: Add would refuse a value that is not a list of products and comments.
+        httpClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgentHelper.BuildUserAgent(userAgent));
     }
 
     /// <summary>

@@ -161,7 +161,13 @@ public sealed class SpiceClientBuilder
     /// </summary>
     /// <param name="userAgent">User agent string</param>
     /// <returns>The current instance of <see cref="SpiceClientBuilder"/> for method chaining.</returns>
-    /// <exception cref="System.ArgumentException">Thrown when userAgent is null or whitespace.</exception>
+    /// <remarks>
+    /// The value is sent as it is on Flight and HTTP calls, in front of the SDK's own user agent.
+    /// </remarks>
+    /// <exception cref="System.ArgumentException">
+    /// Thrown when userAgent is null or whitespace, or contains a character that cannot be sent in a
+    /// header: anything but printable ASCII characters and spaces.
+    /// </exception>
     public SpiceClientBuilder WithUserAgent(string userAgent)
     {
 #if NET8_0_OR_GREATER
@@ -169,6 +175,13 @@ public sealed class SpiceClientBuilder
 #else
         ThrowHelper.ThrowIfNullOrWhiteSpace(userAgent, nameof(userAgent));
 #endif
+        if (!UserAgentHelper.CanBeSent(userAgent))
+        {
+            throw new ArgumentException(
+                "The user agent contains a character that cannot be sent in a header. Use printable ASCII characters and spaces only.",
+                nameof(userAgent));
+        }
+
         _spiceClient.UserAgent = userAgent;
         return this;
     }
