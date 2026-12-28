@@ -74,7 +74,13 @@ internal class SpiceFlightClient : IDisposable
     /// </summary>
     internal static TimeSpan SignInCompletionTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    private static GrpcChannelOptions GetGrpcChannelOptions(string? appId, string? apiKey, string? userAgent, bool useTls, string? tlsClientCertFile = null, string? tlsClientKeyFile = null, string? tlsRootCertFile = null, bool bearerAuth = false)
+    /// <summary>
+    /// How long the whole sign-in may take. <c>Build()</c> takes no token, so a runtime that
+    /// accepts the connection and never answers would otherwise hold it forever.
+    /// </summary>
+    internal static TimeSpan SignInTimeout { get; set; } = TimeSpan.FromSeconds(100);
+
+    internal static GrpcChannelOptions GetGrpcChannelOptions(string? appId, string? apiKey, string? userAgent, bool useTls, string? tlsClientCertFile = null, string? tlsClientKeyFile = null, string? tlsRootCertFile = null, bool bearerAuth = false)
     {
         var options = new GrpcChannelOptions { MaxReceiveMessageSize = MaxReceiveMessageSize };
         var sdkUserAgent = UserAgentHelper.BuildUserAgent(userAgent);
@@ -173,6 +179,8 @@ internal class SpiceFlightClient : IDisposable
         
         options.HttpClient = new HttpClient(new UserAgentHandler(sdkUserAgent, messageHandler))
         {
+            // HttpClient's default of 100 seconds would end a call the runtime is slow to answer.
+            Timeout = System.Threading.Timeout.InfiniteTimeSpan,
             DefaultRequestHeaders =
             {
                 Authorization = bearerAuth
@@ -214,7 +222,8 @@ internal class SpiceFlightClient : IDisposable
 
     private async Task AuthenticateAsync()
     {
-        var stream = new FlightClient(_channel).Handshake();
+        using var bound = new CancellationTokenSource(SignInTimeout);
+        var stream = new FlightClient(_channel).Handshake(new Metadata(), null, bound.Token);
 
         Metadata.Entry? token;
         Exception? failure = null;
@@ -233,6 +242,14 @@ internal class SpiceFlightClient : IDisposable
                     token = TryGetTrailerToken(stream, out failure);
                 }
             }
+        }
+        catch (RpcException ex) when (bound.IsCancellationRequested)
+        {
+            stream.Dispose();
+            throw new SpiceException(
+                SpiceStatus.DeadlineExceeded,
+                $"Failed to sign in: the runtime did not complete the sign-in within {SignInTimeout.TotalSeconds:0.###} seconds.",
+                ex);
         }
         catch (RpcException ex)
         {
