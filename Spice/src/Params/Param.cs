@@ -157,7 +157,7 @@ public sealed class Param
     /// <summary>Creates a parameter with Date64 type from a DateTime.</summary>
     public static Param Date64(DateTime date)
     {
-        var msSinceEpoch = (long)(date - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+        var msSinceEpoch = (date.Date - new DateTime(1970, 1, 1)).Days * 86_400_000L;
         return new Param(msSinceEpoch, new Date64Type());
     }
 
