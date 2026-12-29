@@ -25,8 +25,8 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Spice.Common;
-using Spice.Errors;
 using Spice.Datasets;
+using Spice.Errors;
 using Spice.Nsql;
 using Spice.Query;
 using Spice.Search;
@@ -165,7 +165,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(datasetName);
 #else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (_disposed)
+            throw new ObjectDisposedException(GetType().FullName);
         ThrowHelper.ThrowIfNullOrWhiteSpace(datasetName, nameof(datasetName));
 #endif
 
@@ -235,7 +236,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
 #else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (_disposed)
+            throw new ObjectDisposedException(GetType().FullName);
 #endif
         return ProbeAsync($"{_httpAddress}/health", "ok", cancellationToken);
     }
@@ -253,7 +255,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
 #else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (_disposed)
+            throw new ObjectDisposedException(GetType().FullName);
 #endif
         return ProbeAsync($"{_httpAddress}/v1/ready", "ready", cancellationToken);
     }
@@ -319,7 +322,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
 #else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (_disposed)
+            throw new ObjectDisposedException(GetType().FullName);
 #endif
 
         var url = $"{_httpAddress}/v1/status";
@@ -456,7 +460,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Text, $"{nameof(request)}.{nameof(request.Text)}");
 #else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (_disposed)
+            throw new ObjectDisposedException(GetType().FullName);
         ThrowHelper.ThrowIfNull(request, nameof(request));
         ThrowHelper.ThrowIfNullOrWhiteSpace(request.Text, $"{nameof(request)}.{nameof(request.Text)}");
 #endif
@@ -477,9 +482,80 @@ internal class SpiceHttpClient : ISpiceHttpClient
                 status, $"Search failed with status {(int)status}: {ExtractErrorMessage(body)}");
         }
 
-        return ReadJson(
-            "POST /v1/search",
-            () => JsonSerializer.Deserialize<SearchResponse>(body, SearchJsonOptions) ?? new SearchResponse());
+        return ReadJson("POST /v1/search", () => ParseSearchResponse(body));
+    }
+
+    /// <summary>
+    /// Reads the <c>/v1/search</c> body: <c>{results, duration_ms}</c>, each result carrying at
+    /// least <c>dataset</c> and <c>_score</c>.
+    /// </summary>
+    /// <remarks>
+    /// The runtime always writes those fields, so a body without them (an empty object, an error
+    /// envelope from a proxy) is rejected rather than read as a search that found nothing.
+    /// <c>score</c> is the name older runtimes gave <c>_score</c>. Extra fields are ignored.
+    /// </remarks>
+    internal static SearchResponse ParseSearchResponse(string body)
+    {
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException(
+                $"Expected a search response from /v1/search, received {DescribeKind(root.ValueKind)}, not an object.");
+        }
+
+        var results = RequireSearchField(root, "results", JsonValueKind.Array, "The /v1/search response");
+        RequireSearchField(root, "duration_ms", JsonValueKind.Number, "The /v1/search response");
+
+        var scores = new List<double?>();
+        var index = 0;
+        foreach (var entry in results.EnumerateArray())
+        {
+            var where = $"Malformed /v1/search response: result {index}";
+            if (entry.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException($"{where} is {DescribeKind(entry.ValueKind)}, not an object.");
+            }
+
+            RequireSearchField(entry, "dataset", JsonValueKind.String, where);
+            if (!entry.TryGetProperty("_score", out _) && entry.TryGetProperty("score", out _))
+            {
+                scores.Add(RequireSearchField(entry, "score", JsonValueKind.Number, where).GetDouble());
+            }
+            else
+            {
+                RequireSearchField(entry, "_score", JsonValueKind.Number, where);
+                scores.Add(null);
+            }
+            index++;
+        }
+
+        var response = root.Deserialize<SearchResponse>(SearchJsonOptions)!;
+        for (var i = 0; i < scores.Count; i++)
+        {
+            if (scores[i] is { } score)
+            {
+                response.Results[i].Score = score;
+            }
+        }
+
+        return response;
+    }
+
+    private static JsonElement RequireSearchField(
+        JsonElement parent, string property, JsonValueKind kind, string where)
+    {
+        if (!parent.TryGetProperty(property, out var value))
+        {
+            throw new JsonException($"{where} has no \"{property}\".");
+        }
+        if (value.ValueKind != kind)
+        {
+            throw new JsonException(
+                $"{where} has a \"{property}\" that is {DescribeKind(value.ValueKind)}, not {DescribeKind(kind)}.");
+        }
+
+        return value;
     }
 
     /// <summary>
@@ -498,7 +574,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
 #if NET8_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
 #else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (_disposed)
+            throw new ObjectDisposedException(GetType().FullName);
 #endif
 
         var url = $"{_httpAddress}/v1/sql/active";
@@ -540,7 +617,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(queryId);
 #else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (_disposed)
+            throw new ObjectDisposedException(GetType().FullName);
         ThrowHelper.ThrowIfNullOrWhiteSpace(queryId, nameof(queryId));
 #endif
 
@@ -660,7 +738,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Query, $"{nameof(request)}.{nameof(request.Query)}");
 #else
-        if (_disposed) throw new ObjectDisposedException(GetType().FullName);
+        if (_disposed)
+            throw new ObjectDisposedException(GetType().FullName);
         ThrowHelper.ThrowIfNull(request, nameof(request));
         ThrowHelper.ThrowIfNullOrWhiteSpace(request.Query, $"{nameof(request)}.{nameof(request.Query)}");
 #endif
@@ -793,7 +872,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <param name="disposing">true to release both managed and unmanaged resources; false to release only unmanaged resources.</param>
     protected virtual void Dispose(bool disposing)
     {
-        if (_disposed) return;
+        if (_disposed)
+            return;
 
         if (disposing)
         {
