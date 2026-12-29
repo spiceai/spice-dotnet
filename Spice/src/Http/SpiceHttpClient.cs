@@ -492,7 +492,9 @@ internal class SpiceHttpClient : ISpiceHttpClient
     /// <remarks>
     /// The runtime always writes those fields, so a body without them (an empty object, an error
     /// envelope from a proxy) is rejected rather than read as a search that found nothing.
-    /// <c>score</c> is the name older runtimes gave <c>_score</c>. Extra fields are ignored.
+    /// <c>score</c> is the name older runtimes gave <c>_score</c>. The maps of a match may be left
+    /// out, as the runtime does with an empty one, but not be anything other than an object.
+    /// Extra fields are ignored.
     /// </remarks>
     internal static SearchResponse ParseSearchResponse(string body)
     {
@@ -520,12 +522,25 @@ internal class SpiceHttpClient : ISpiceHttpClient
             RequireSearchField(entry, "dataset", JsonValueKind.String, where);
             if (!entry.TryGetProperty("_score", out _) && entry.TryGetProperty("score", out _))
             {
-                scores.Add(RequireSearchField(entry, "score", JsonValueKind.Number, where).GetDouble());
+                var legacy = RequireSearchField(entry, "score", JsonValueKind.Number, where);
+                if (!legacy.TryGetDouble(out var score))
+                {
+                    throw new JsonException($"{where} has a \"score\" that is not a 64-bit number.");
+                }
+                scores.Add(score);
             }
             else
             {
                 RequireSearchField(entry, "_score", JsonValueKind.Number, where);
                 scores.Add(null);
+            }
+
+            foreach (var map in SearchMatchMaps)
+            {
+                if (entry.TryGetProperty(map, out _))
+                {
+                    RequireSearchField(entry, map, JsonValueKind.Object, where);
+                }
             }
             index++;
         }
@@ -541,6 +556,8 @@ internal class SpiceHttpClient : ISpiceHttpClient
 
         return response;
     }
+
+    private static readonly string[] SearchMatchMaps = { "matches", "primary_key", "data", "metadata" };
 
     private static JsonElement RequireSearchField(
         JsonElement parent, string property, JsonValueKind kind, string where)

@@ -58,6 +58,8 @@ public class SearchResponseShapeTest
     [TestCase("""{"results":[{"_score":0.5,"dataset":7}],"duration_ms":3}""", "result 0 has a \"dataset\" that is a number, not a string")]
     [TestCase("""{"results":[{"dataset":"a"}],"duration_ms":3}""", "result 0 has no \"_score\"")]
     [TestCase("""{"results":[{"dataset":"a","_score":"high"}],"duration_ms":3}""", "result 0 has a \"_score\" that is a string, not a number")]
+    [TestCase("""{"results":[{"dataset":"a","_score":0.5,"data":null}],"duration_ms":3}""", "result 0 has a \"data\" that is null, not an object")]
+    [TestCase("""{"results":[{"dataset":"a","_score":0.5,"matches":[]}],"duration_ms":3}""", "result 0 has a \"matches\" that is an array, not an object")]
     public void ABodyThatIsNotASearchResponse_IsAnError(string body, string problem)
     {
         var thrown = Assert.ThrowsAsync<SpiceException>(() => Search(body));
