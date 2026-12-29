@@ -517,7 +517,7 @@ internal class SpiceHttpClient : ISpiceHttpClient
                 status, $"GET {url} failed with status {(int)status} ({status}): {ExtractErrorMessage(body)}");
         }
 
-        var decoded = ReadJson("GET /v1/queries", () => JsonSerializer.Deserialize<ActiveQueriesResponse>(body));
+        var decoded = ReadJson("GET /v1/sql/active", () => JsonSerializer.Deserialize<ActiveQueriesResponse>(body));
         return decoded?.Queries ?? new List<ActiveQuery>();
     }
 

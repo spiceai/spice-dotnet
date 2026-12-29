@@ -193,6 +193,22 @@ public class HttpErrorContractTest
         });
     }
 
+    [TestCaseSource(nameof(MethodsThatParseJson))]
+    public void AnAnswerThatIsNotTheExpectedJson_NamesTheRequestThatWasSent(string method)
+    {
+        string? sent = null;
+        using var runtime = new FakeRuntime((request, _) =>
+        {
+            sent = $"{request.Method} {request.RequestUri!.AbsolutePath}";
+            return Respond(200, "<html>not what was asked for</html>");
+        });
+        using var client = new SpiceHttpClient(HttpAddress, apiKey: null, userAgent: null, runtime);
+
+        var thrown = Assert.ThrowsAsync<SpiceException>(() => Method(method)(client, CancellationToken.None));
+
+        Assert.That(thrown!.Message, Does.Contain($"The runtime's answer to {sent} could not be read"));
+    }
+
     [Test]
     public void AnArgumentTheSdkCanReject_ThrowsArgumentException_AndNothingIsSent()
     {
