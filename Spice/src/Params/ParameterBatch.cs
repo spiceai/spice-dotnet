@@ -74,6 +74,14 @@ internal static class ParameterBatch
                 throw new ArgumentException(
                     $"Parameter {fieldName} is not a time of day: {outsideTheDay}", nameof(parameters));
             }
+            if (value is string text && arrowType is StringType or LargeStringType
+                && Utf16.IndexOfUnpairedSurrogate(text) is var unpaired and >= 0)
+            {
+                throw new ArgumentException(
+                    $"Parameter {fieldName} is not valid Unicode: it has an unpaired surrogate at index {unpaired}, " +
+                    "which UTF-8 cannot encode.",
+                    nameof(parameters));
+            }
             fields[i] = new Field(fieldName, arrowType, nullable: true);
             arrays[i] = CreateArrowArray(value, arrowType);
 

@@ -97,6 +97,8 @@ A type Arrow does not define is refused with `ArgumentException` before the quer
 
 A `Param.Time32` or `Param.Time64` count is a time of day, from 0 up to but not including 24 hours in its unit. A count outside that, such as a negative one or nanoseconds passed as microseconds, is refused with `ArgumentException` before the query is sent.
 
+A `string` parameter is sent as UTF-8. One with an unpaired surrogate has no UTF-8 encoding, and is refused with `ArgumentException` before the query is sent.
+
 ##### Explicit Type Control with the Param Class
 
 Use the `Param` class for explicit control over Arrow data types:
