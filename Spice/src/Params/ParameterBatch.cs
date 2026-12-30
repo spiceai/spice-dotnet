@@ -69,6 +69,11 @@ internal static class ParameterBatch
                 throw new ArgumentException(
                     $"Parameter {fieldName} has a type Arrow does not define: {problem}", nameof(parameters));
             }
+            if (TimeOfDayProblem(value, arrowType) is { } outsideTheDay)
+            {
+                throw new ArgumentException(
+                    $"Parameter {fieldName} is not a time of day: {outsideTheDay}", nameof(parameters));
+            }
             fields[i] = new Field(fieldName, arrowType, nullable: true);
             arrays[i] = CreateArrowArray(value, arrowType);
 
@@ -104,6 +109,34 @@ internal static class ParameterBatch
             Decimal256Type dec256 => DecimalProblem("Decimal256", dec256.Precision, dec256.Scale, 76),
             _ => null
         };
+    }
+
+    // https://github.com/apache/arrow/blob/main/format/Schema.fbs: a Time value is from 0 up to, not including, 24 hours.
+    private static string? TimeOfDayProblem(object? value, IArrowType arrowType)
+    {
+        var (name, unit, count) = (arrowType, value) switch
+        {
+            (Time32Type t32, int count32) => ("Time32", t32.Unit, (long)count32),
+            (Time64Type t64, long count64) => ("Time64", t64.Unit, count64),
+            _ => (null, default(TimeUnit), 0L),
+        };
+        if (name == null)
+        {
+            return null;
+        }
+
+        var perDay = unit switch
+        {
+            TimeUnit.Second => 86_400L,
+            TimeUnit.Millisecond => 86_400_000L,
+            TimeUnit.Microsecond => 86_400_000_000L,
+            _ => 86_400_000_000_000L,
+        };
+        return count >= 0 && count < perDay
+            ? null
+            : string.Format(
+                CultureInfo.InvariantCulture,
+                "a {0} parameter holds 0 to {1} {2}, not {3}.", name, perDay - 1, UnitName(unit), count);
     }
 
     private static string UnitName(TimeUnit unit) => unit switch

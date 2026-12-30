@@ -95,6 +95,8 @@ A `decimal` binds as `Decimal128(38, 10)`. The scale follows the value when that
 
 A type Arrow does not define is refused with `ArgumentException` before the query is sent: a precision outside 1 to 38 (`Decimal128`) or 1 to 76 (`Decimal256`), a scale greater than the precision, or `Param.WithType` with a `Time32Type` in microseconds or nanoseconds or a `Time64Type` in seconds or milliseconds.
 
+A `Param.Time32` or `Param.Time64` count is a time of day, from 0 up to but not including 24 hours in its unit. A count outside that, such as a negative one or nanoseconds passed as microseconds, is refused with `ArgumentException` before the query is sent.
+
 ##### Explicit Type Control with the Param Class
 
 Use the `Param` class for explicit control over Arrow data types:
