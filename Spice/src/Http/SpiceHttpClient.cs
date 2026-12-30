@@ -205,18 +205,12 @@ internal class SpiceHttpClient : ISpiceHttpClient
                 nameof(datasetName));
         }
 
-        for (var i = 0; i < datasetName.Length; i++)
+        var unpaired = Utf16.IndexOfUnpairedSurrogate(datasetName);
+        if (unpaired >= 0)
         {
-            if (char.IsHighSurrogate(datasetName[i]) && i + 1 < datasetName.Length && char.IsLowSurrogate(datasetName[i + 1]))
-            {
-                i++;
-            }
-            else if (char.IsSurrogate(datasetName[i]))
-            {
-                throw new ArgumentException(
-                    $"Dataset name contains an unpaired surrogate at index {i}; it is not valid UTF-16.",
-                    nameof(datasetName));
-            }
+            throw new ArgumentException(
+                $"Dataset name contains an unpaired surrogate at index {unpaired}; it is not valid UTF-16.",
+                nameof(datasetName));
         }
 
         return Uri.EscapeDataString(datasetName);
