@@ -64,6 +64,11 @@ internal static class ParameterBatch
             }
 
             var fieldName = $"${i + 1}";
+            if (UndefinedTypeProblem(arrowType) is { } problem)
+            {
+                throw new ArgumentException(
+                    $"Parameter {fieldName} has a type Arrow does not define: {problem}", nameof(parameters));
+            }
             fields[i] = new Field(fieldName, arrowType, nullable: true);
             arrays[i] = CreateArrowArray(value, arrowType);
 
@@ -80,6 +85,47 @@ internal static class ParameterBatch
 
         var schema = new Schema(fields, null);
         return new RecordBatch(schema, arrays, 1);
+    }
+
+    /// <summary>
+    /// What is wrong with a parameter type that Arrow does not define, or null for one it does.
+    /// </summary>
+    private static string? UndefinedTypeProblem(IArrowType arrowType)
+    {
+        return arrowType switch
+        {
+            Time32Type { Unit: not (TimeUnit.Second or TimeUnit.Millisecond) } t32 =>
+                $"a Time32 parameter holds seconds or milliseconds, not {UnitName(t32.Unit)}. Use Param.Time64 for microseconds or nanoseconds.",
+            Time64Type { Unit: not (TimeUnit.Microsecond or TimeUnit.Nanosecond) } t64 =>
+                $"a Time64 parameter holds microseconds or nanoseconds, not {UnitName(t64.Unit)}. Use Param.Time32 for seconds or milliseconds.",
+            TimestampType { Unit: not (TimeUnit.Second or TimeUnit.Millisecond or TimeUnit.Microsecond or TimeUnit.Nanosecond) } ts =>
+                $"a Timestamp parameter has no time unit {UnitName(ts.Unit)}. Use TimeUnit.Second, Millisecond, Microsecond or Nanosecond.",
+            Decimal128Type dec128 => DecimalProblem("Decimal128", dec128.Precision, dec128.Scale, 38),
+            Decimal256Type dec256 => DecimalProblem("Decimal256", dec256.Precision, dec256.Scale, 76),
+            _ => null
+        };
+    }
+
+    private static string UnitName(TimeUnit unit) => unit switch
+    {
+        TimeUnit.Second => "seconds",
+        TimeUnit.Millisecond => "milliseconds",
+        TimeUnit.Microsecond => "microseconds",
+        TimeUnit.Nanosecond => "nanoseconds",
+        _ => ((int)unit).ToString(CultureInfo.InvariantCulture)
+    };
+
+    private static string? DecimalProblem(string name, int precision, int scale, int maxPrecision)
+    {
+        if (precision < 1 || precision > maxPrecision)
+        {
+            return $"a {name} parameter has a precision of 1 to {maxPrecision}, not {precision}.";
+        }
+        if (scale > precision)
+        {
+            return $"a {name} parameter cannot have a scale ({scale}) greater than its precision ({precision}).";
+        }
+        return null;
     }
 
     /// <summary>
