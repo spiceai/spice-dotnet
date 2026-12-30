@@ -161,7 +161,7 @@ public sealed class Param
         return new Param(msSinceEpoch, new Date64Type());
     }
 
-    /// <summary>Creates a parameter with Time32 type.</summary>
+    /// <summary>Creates a parameter with Time32 type: a time of day, from 0 up to but not including 24 hours in <paramref name="unit"/>.</summary>
     public static Param Time32(int value, TimeUnit unit)
     {
         if (unit != TimeUnit.Second && unit != TimeUnit.Millisecond)
@@ -171,7 +171,7 @@ public sealed class Param
         return new Param(value, new Time32Type(unit));
     }
 
-    /// <summary>Creates a parameter with Time64 type.</summary>
+    /// <summary>Creates a parameter with Time64 type: a time of day, from 0 up to but not including 24 hours in <paramref name="unit"/>.</summary>
     public static Param Time64(long value, TimeUnit unit)
     {
         if (unit != TimeUnit.Microsecond && unit != TimeUnit.Nanosecond)
