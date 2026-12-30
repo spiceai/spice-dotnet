@@ -603,7 +603,9 @@ await foreach (var batch in results)
 `SqlAsync` returns. Disposing the reader releases the batches that were not read.
 
 `QueryWithParamsAsync` submits a parameterized query the same way, binding `$1`, `$2`,
-etc. positionally. An `AsyncQuery` also exposes `GetStatusAsync` for a single status poll and
+etc. positionally. The values travel as JSON, so each must be a string, a number, a boolean or `null`
+(a `Param` is sent as the value it holds); an array, an object, `NaN` or an infinity throws
+`ArgumentException` before the query is submitted. An `AsyncQuery` also exposes `GetStatusAsync` for a single status poll and
 `CancelAsync` to request cancellation.
 
 #### NSQL

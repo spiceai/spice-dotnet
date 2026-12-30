@@ -36,6 +36,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Spice;
 using Spice.Errors;
+using Spice.Params;
 using Spice.Query;
 
 namespace SpiceTest;
@@ -351,6 +352,61 @@ public class AsyncQueryTest
 
         using var document = JsonDocument.Parse(submittedBody!);
         Assert.That(document.RootElement.TryGetProperty("parameters", out _), Is.False);
+    }
+
+    [Test]
+    public async Task Test_QueryWithParamsAsync_SendsTheValueAParamHolds()
+    {
+        string? submittedBody = null;
+
+        await using var server = await AsyncQueryTestServer.StartAsync();
+        server.On(AsyncQueryActions.Submit, body =>
+        {
+            submittedBody = body;
+            return """{"query_id":"q-9","status":"PENDING"}""";
+        });
+
+        using var client = server.BuildClient();
+        await client.QueryWithParamsAsync(
+            "SELECT $1, $2, $3, $4, $5, $6",
+            Param.Int64(42), Param.String("a"), Param.Boolean(true), Param.Null(), Param.From(1.5), "plain");
+
+        using var document = JsonDocument.Parse(submittedBody!);
+        Assert.That(
+            document.RootElement.GetProperty("parameters").GetRawText(),
+            Is.EqualTo("""[42,"a",true,null,1.5,"plain"]"""));
+    }
+
+    private static IEnumerable<TestCaseData> ParametersAnAsyncQueryCannotBind()
+    {
+        yield return new TestCaseData(new object?[] { 1, new List<int> { 1, 2 } }, "$2", "JSON array").SetName("{m}(array)");
+        yield return new TestCaseData(
+            new object?[] { new Dictionary<string, int> { ["a"] = 1 } }, "$1", "JSON object").SetName("{m}(dictionary)");
+        yield return new TestCaseData(
+            new object?[] { "a", 2, Param.MonthDayNanoInterval(1, 2, 3) }, "$3", "JSON object")
+            .SetName("{m}(interval Param)");
+        yield return new TestCaseData(new object?[] { double.NaN }, "$1", "Double").SetName("{m}(NaN)");
+        yield return new TestCaseData(new object?[] { 1, Param.Double(double.PositiveInfinity) }, "$2", "Double")
+            .SetName("{m}(infinity Param)");
+    }
+
+    [TestCaseSource(nameof(ParametersAnAsyncQueryCannotBind))]
+    public async Task Test_QueryWithParamsAsync_RefusesAParameterTheRuntimeCannotBind(
+        object?[] parameters, string placeholder, string reason)
+    {
+        await using var server = await AsyncQueryTestServer.StartAsync();
+        server.On(AsyncQueryActions.Submit, _ => """{"query_id":"q-10","status":"PENDING"}""");
+        using var client = server.BuildClient();
+
+        var thrown = Assert.CatchAsync<ArgumentException>(
+            async () => await client.QueryWithParamsAsync("SELECT $1, $2, $3", parameters, CancellationToken.None));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(thrown!.Message, Does.Contain("Parameter " + placeholder + " "));
+            Assert.That(thrown.Message, Does.Contain(reason));
+            Assert.That(server.CallCount(AsyncQueryActions.Submit), Is.Zero);
+        });
     }
 
     // ==================== Helpers ====================
