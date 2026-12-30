@@ -780,7 +780,8 @@ public sealed class SpiceClient : IDisposable
 
     /// <summary>
     /// Submits a parameterized query for asynchronous execution. Parameters are bound
-    /// positionally ($1, $2, ...) and sent as a JSON array, so each must be a JSON-encodable value.
+    /// positionally ($1, $2, ...) and sent as a JSON array, so each must be a value JSON writes as a
+    /// string, a number, a boolean or null. A <see cref="Param"/> is sent as the value it holds.
     /// </summary>
     /// <remarks>
     /// Async queries require the runtime to be running in distributed/scheduler mode. Use
@@ -793,8 +794,9 @@ public sealed class SpiceClient : IDisposable
     /// <param name="parameters">The parameter values</param>
     /// <returns>A handle for polling status and retrieving results</returns>
     /// <exception cref="System.ArgumentException">
-    /// Thrown when provided sql is null or empty, when the parameter array itself is null, or
-    /// when a parameter is a <see cref="CancellationToken"/>
+    /// Thrown when provided sql is null or empty, when the parameter array itself is null, when a
+    /// parameter is a <see cref="CancellationToken"/>, or when a parameter cannot be written as a
+    /// JSON string, number, boolean or null
     /// </exception>
     /// <exception cref="System.InvalidOperationException">
     /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
@@ -825,8 +827,9 @@ public sealed class SpiceClient : IDisposable
     /// <param name="cancellationToken">Token to cancel the submission</param>
     /// <returns>A handle for polling status and retrieving results</returns>
     /// <exception cref="System.ArgumentException">
-    /// Thrown when provided sql is null or empty, when parameters is null, or when a parameter is
-    /// a <see cref="CancellationToken"/>
+    /// Thrown when provided sql is null or empty, when parameters is null, when a parameter is
+    /// a <see cref="CancellationToken"/>, or when a parameter cannot be written as a JSON string,
+    /// number, boolean or null
     /// </exception>
     /// <exception cref="System.InvalidOperationException">
     /// Thrown when the address this call uses was not set, and TLS is asked for or the other address
@@ -849,7 +852,7 @@ public sealed class SpiceClient : IDisposable
         if (FlightClient == null) throw new InvalidOperationException(_flightRefusal ?? "FlightClient not initialized");
 
         var values = ToParameterArray(parameters, nameof(QueryWithParamsAsync), nameof(QueryAsync));
-        object? boundParameters = values.Length > 0 ? values : null;
+        object? boundParameters = values.Length > 0 ? AsyncQueryParameters.Encode(values, nameof(parameters)) : null;
         return FlightClient.QueryAsync(sql, boundParameters, cancellationToken);
     }
 
