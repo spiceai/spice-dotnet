@@ -47,7 +47,7 @@ public class NsqlTest
     {
         var json = Serialize(new NsqlRequest("top 5 customers by revenue"));
 
-        Assert.That(json, Is.EqualTo("{\"query\":\"top 5 customers by revenue\"}"));
+        Assert.That(json, Is.EqualTo("{\"query\":\"top 5 customers by revenue\",\"sample_data_enabled\":false}"));
     }
 
     [Test]
@@ -74,14 +74,14 @@ public class NsqlTest
         });
     }
 
+    // Runtimes before v2.0.0 sample data when the field is left out:
+    // https://github.com/spiceai/spiceai/blob/v1.11.6/crates/runtime/src/http/v1/nsql.rs#L149-L160
     [Test]
-    public void Test_Request_FalseSampling_IsOmitted()
+    public void Test_Request_FalseSampling_IsSent()
     {
-        // sample_data_enabled defaults to false server-side, so omitting it rather than
-        // sending false keeps the body minimal.
         var json = Serialize(new NsqlRequest("how many orders") { SampleDataEnabled = false });
 
-        Assert.That(json, Does.Not.Contain("sample_data_enabled"));
+        Assert.That(json, Does.Contain("\"sample_data_enabled\":false"));
     }
 
     [Test]
@@ -239,6 +239,41 @@ public class NsqlTest
             Assert.That(request.Path, Is.EqualTo("/v1/nsql"));
             Assert.That(request.Accept, Is.EqualTo("application/sql"));
         });
+    }
+
+    [Test]
+    public async Task Test_NsqlAsync_SendsSamplingOff_WhenNotEnabled()
+    {
+        var request = await CaptureAsync(
+            client => client.NsqlAsync(new NsqlRequest("how many orders")),
+            responseBody: EmptyNsqlResponseBody);
+
+        using var body = JsonDocument.Parse(request.Body);
+        Assert.That(body.RootElement.TryGetProperty("sample_data_enabled", out var sampling), Is.True, request.Body);
+        Assert.That(sampling.ValueKind, Is.EqualTo(JsonValueKind.False));
+    }
+
+    [Test]
+    public async Task Test_NsqlGenerateSqlAsync_SendsSamplingOff_WhenNotEnabled()
+    {
+        var request = await CaptureAsync(
+            client => client.NsqlGenerateSqlAsync(new NsqlRequest("how many orders") { SampleDataEnabled = false }),
+            responseBody: "SELECT count(*) FROM orders");
+
+        using var body = JsonDocument.Parse(request.Body);
+        Assert.That(body.RootElement.TryGetProperty("sample_data_enabled", out var sampling), Is.True, request.Body);
+        Assert.That(sampling.ValueKind, Is.EqualTo(JsonValueKind.False));
+    }
+
+    [Test]
+    public async Task Test_NsqlAsync_SendsSamplingOn_WhenEnabled()
+    {
+        var request = await CaptureAsync(
+            client => client.NsqlAsync(new NsqlRequest("how many orders") { SampleDataEnabled = true }),
+            responseBody: EmptyNsqlResponseBody);
+
+        using var body = JsonDocument.Parse(request.Body);
+        Assert.That(body.RootElement.GetProperty("sample_data_enabled").ValueKind, Is.EqualTo(JsonValueKind.True));
     }
 
     [Test]
