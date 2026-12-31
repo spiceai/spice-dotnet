@@ -69,10 +69,10 @@ public sealed class NsqlRequest
 
     /// <summary>
     /// Includes sample rows in the context given to the model. It improves generation on
-    /// ambiguous schemas at the cost of sending data values to the model.
+    /// ambiguous schemas at the cost of sending data values to the model. Off unless set to
+    /// true. The value is always sent, because runtimes before v2.0.0 sample when it is left out.
     /// </summary>
     [JsonPropertyName("sample_data_enabled")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SampleDataEnabled { get; set; }
 
     /// <summary>
